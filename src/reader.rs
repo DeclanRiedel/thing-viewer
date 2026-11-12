@@ -457,6 +457,7 @@ impl Reader {
                     self.message = format!("{error:#}");
                 }
                 Ok(page) => {
+                    let previous_scroll = self.current_scroll();
                     if let Some(document) = self.word.document.take() {
                         self.scroll.set_offset(point(
                             px(0.),
@@ -536,7 +537,7 @@ impl Reader {
                             .unwrap_or_default();
                         self.recent.retain(|session| session.path != next.path);
                         if let Some(mut old) = self.active.take() {
-                            old.scroll = self.scroll.offset();
+                            old.scroll = previous_scroll;
                             self.state.position(old.reading(old.scroll));
                             self.remember_old(old);
                         }

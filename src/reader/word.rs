@@ -53,17 +53,14 @@ impl Reader {
         cx.notify();
     }
     fn word_loaded(&mut self, path: PathBuf, document: docx::Document, cx: &mut Context<Self>) {
+        let previous_scroll = self.current_scroll();
         self.save_position();
         self.clear_flow();
         if let Some(image) = self.image.take() {
             self.retired_images.push(image);
         }
         if let Some(mut old) = self.active.take() {
-            old.scroll = if self.word.document.is_some() {
-                point(px(0.), -self.word.list.logical_scroll_top().offset_in_item)
-            } else {
-                self.scroll.offset()
-            };
+            old.scroll = previous_scroll;
             self.remember_old(old);
         }
         let stored = self.recent.iter().find(|s| s.path == path).cloned();
