@@ -79,14 +79,13 @@ app is the working frontend.
 
 ## Run
 
-Install the `tv` command on your PATH:
+From a project checkout, install the `tv` command on your PATH:
 
 ```sh
-nix profile install github:DeclanRiedel/thing-viewer
+nix profile install .
 ```
 
-From a local checkout, use `nix profile install .` instead. Then open a document
-from any directory:
+Then open a document from any directory:
 
 ```sh
 tv /path/to/document.pdf
