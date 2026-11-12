@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tv — reader interaction prototype</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--foreground, #e6e6e3); font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--ring, #a9c3ad); outline-offset: 3px; }
+    [hidden] { display: none !important; }
+    .reader { position: relative; min-width: 0; outline: none; }
+    .viewport { height: 540px; overflow: auto; padding: 30px 24px; background: var(--secondary, #1c1e20); border-radius: var(--radius, 8px); scrollbar-width: thin; scrollbar-color: var(--border, #414342) transparent; }
+    .paper { width: 100%; max-width: 500px; min-height: 650px; margin: 0 auto; padding: 42px 42px 55px; background: var(--card, #292c2b); color: var(--foreground, #e6e6e3); box-shadow: 0 4px 20px color-mix(in srgb, var(--background, #111312) 30%, transparent); font-family: Georgia, serif; font-size: 15px; line-height: 1.8; }
+    .paper .running { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 52px; padding-bottom: 10px; border-bottom: 1px solid var(--border, #414342); font-family: var(--font-sans, system-ui, sans-serif); font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted-foreground, #a5aaa5); }
+    .paper .eyebrow { margin: 0 0 12px; font-family: var(--font-mono, monospace); font-size: 10px; letter-spacing: .13em; text-transform: uppercase; color: var(--muted-foreground, #a5aaa5); }
+    .paper h1 { max-width: 310px; margin: 0 0 22px; font-size: 34px; line-height: 1.16; font-weight: 400; letter-spacing: -.04em; }
+    .paper h2 { margin: 30px 0 8px; font-size: 18px; font-weight: 400; }
+    .paper p { margin: 0 0 18px; }
+    .paper .lead { font-size: 17px; line-height: 1.7; color: var(--muted-foreground, #a5aaa5); }
+    .paper .rule { width: 30px; margin: 26px 0; border-top: 2px solid var(--primary, #b6c7ba); }
+    .status { min-height: 37px; display: flex; align-items: center; gap: 13px; padding: 0 8px; font-family: var(--font-mono, monospace); font-size: 11px; }
+    .mode { color: var(--muted-foreground, #a5aaa5); font-size: 9px; letter-spacing: .09em; }
+    .filename { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .position, .zoom { white-space: nowrap; color: var(--muted-foreground, #a5aaa5); }
+    .bar-button { border: 0; background: transparent; padding: 5px 4px; color: var(--muted-foreground, #a5aaa5); border-radius: 3px; }
+    .bar-button:hover, .bar-button[aria-expanded="true"] { color: var(--foreground, #e6e6e3); background: var(--secondary, #1c1e20); }
+    .command-trigger { padding: 4px 8px; color: var(--foreground, #e6e6e3); }
+    .command { min-height: 37px; display: flex; align-items: center; gap: 7px; padding: 0 9px; font-family: var(--font-mono, monospace); }
+    .command label { color: var(--primary, #b6c7ba); font-size: 15px; }
+    .command input { min-width: 0; flex: 1; width: 100%; border: 0; outline: none; padding: 7px 0; background: transparent; font-size: 12px; }
+    input::placeholder { color: var(--muted-foreground, #a5aaa5); opacity: .7; }
+    .key { color: var(--muted-foreground, #a5aaa5); font-family: var(--font-mono, monospace); font-size: 10px; }
+    .layer { position: absolute; inset: 0 0 37px; display: flex; align-items: center; justify-content: center; padding: 20px; background: color-mix(in srgb, var(--background, #111312) 25%, transparent); backdrop-filter: blur(2px); border-radius: var(--radius, 8px); }
+    .popover { width: 460px; max-width: 100%; max-height: 100%; overflow: auto; padding: 16px; background: var(--popover, #252827); border: 1px solid var(--border, #414342); border-radius: var(--radius, 8px); box-shadow: 0 18px 60px color-mix(in srgb, var(--background, #111312) 60%, transparent); }
+    .popover header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
+    .popover h2 { margin: 0; font-size: 13px; font-weight: 550; }
+    .close { background: transparent; border: 0; padding: 2px 5px; color: var(--muted-foreground, #a5aaa5); font-size: 16px; border-radius: 3px; }
+    .field { width: 100%; min-height: 36px; padding: 8px 11px; border: 1px solid var(--border, #414342); border-radius: 5px; background: var(--background, #111312); font-size: 12px; }
+    .recent-list { list-style: none; margin: 10px -6px; padding: 0; }
+    .recent-row { display: flex; align-items: center; gap: 12px; padding: 10px 9px; border-radius: 5px; cursor: pointer; border: 1px solid transparent; }
+    .recent-row[aria-selected="true"] { background: var(--accent, #343c36); border-color: var(--border, #414342); }
+    .file-icon { width: 30px; height: 35px; display: grid; place-items: center; flex-shrink: 0; border: 1px solid var(--border, #414342); border-radius: 3px; color: var(--muted-foreground, #a5aaa5); font-family: var(--font-mono, monospace); font-size: 8px; letter-spacing: .02em; }
+    .file-copy { flex: 1; min-width: 0; }
+    .file-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    .file-path { display: block; margin-top: 3px; color: var(--muted-foreground, #a5aaa5); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+    .file-place { color: var(--muted-foreground, #a5aaa5); white-space: nowrap; font-family: var(--font-mono, monospace); font-size: 10px; }
+    .popover footer { display: flex; justify-content: space-between; gap: 10px; margin-top: 11px; padding-top: 12px; border-top: 1px solid var(--border, #414342); font-size: 10px; color: var(--muted-foreground, #a5aaa5); }
+    .empty { margin: 24px 8px; font-size: 12px; color: var(--muted-foreground, #a5aaa5); }
+    .description { color: var(--muted-foreground, #a5aaa5); font-size: 12px; line-height: 1.6; margin: 0 0 15px; }
+    .open-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 13px; }
+    .action { border: 1px solid var(--border, #414342); border-radius: 5px; padding: 7px 11px; background: var(--secondary, #1c1e20); font-size: 11px; }
+    .primary { background: var(--primary, #b6c7ba); color: var(--primary-foreground, #16231a); border-color: transparent; }
+    .commands { display: grid; grid-template-columns: auto 1fr; gap: 12px 24px; margin: 4px 0 0; font-size: 12px; }
+    .commands dt { font-family: var(--font-mono, monospace); }
+    .commands dd { margin: 0; color: var(--muted-foreground, #a5aaa5); }
+    .notice { position: absolute; bottom: 50px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 40px); padding: 9px 13px; border: 1px solid var(--border, #414342); border-radius: 5px; background: var(--popover, #252827); color: var(--foreground, #e6e6e3); box-shadow: 0 5px 25px color-mix(in srgb, var(--background, #111312) 30%, transparent); font-size: 11px; }
+    .caption { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 12px 2px 0; font-size: 10px; line-height: 1.5; color: var(--muted-foreground, #a5aaa5); }
+    @media (max-width: 480px) {
+      .viewport { height: 490px; padding: 18px 13px; }
+      .paper { padding: 28px 24px; font-size: 14px; }
+      .paper h1 { font-size: 29px; }
+      .paper .running { margin-bottom: 35px; }
+      .mode, .zoom { display: none; }
+      .status { gap: 9px; padding: 0 3px; }
+      .layer { padding: 12px; }
+      .popover { padding: 13px; }
+      .recent-row { gap: 9px; padding: 9px 7px; }
+      .file-icon { width: 26px; }
+    }
+    @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+  </style>
+</head>
+<body>
+  <main>
+    <section id="reader" class="reader" tabindex="0" aria-label="tv document reader prototype">
+      <div id="viewport" class="viewport" aria-label="Sample document">
+        <article id="paper" class="paper" aria-label="Sample content, not a rendered file">
+          <div class="running"><span id="running-title">Field notes · 01</span><span id="sheet-page">12</span></div>
+          <div class="eyebrow" id="chapter">Chapter two / Attention</div>
+          <h1 id="document-title">The shape of a quiet tool</h1>
+          <p class="lead" id="document-lead">A good reader gives the page somewhere to live, and leaves the rest of the room empty.</p>
+          <div class="rule"></div>
+          <p>The document is the reason we came here. Everything around it should earn its place: a name to know where we are, a position to find our way back, and a few commands that stay close to hand.</p>
+          <p>Most of the time, that is enough. The useful things can wait just out of sight, ready when called and easy to dismiss.</p>
+          <h2>A place for the occasional</h2>
+          <p>Switching documents deserves a little room. A short list, a familiar name, the page we left behind. Then the list disappears, and reading continues.</p>
+          <p>Quiet does not have to mean difficult to discover. It means choosing what belongs on the page and what can arrive only when needed.</p>
+        </article>
+      </div>
+      <div id="status" class="status">
+        <span class="mode">tv</span>
+        <span id="filename" class="filename">the-quiet-reader.pdf</span>
+        <span id="position" class="position" aria-label="Reading position">12 / 48</span>
+        <span id="zoom" class="zoom">100%</span>
+        <button id="recent-toggle" class="bar-button" aria-label="Recent documents, Control P" aria-haspopup="dialog" aria-expanded="false" title=":recent · Ctrl+P">recent</button>
+        <button id="command-toggle" class="bar-button command-trigger" aria-label="Enter command" title="Type : for commands">:</button>
+      </div>
+      <form id="command-form" class="command" hidden autocomplete="off">
+        <label for="command-input">:</label>
+        <input id="command-input" aria-label="Reader command" placeholder="open · recent · help" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <span class="key">↵ run · esc</span>
+      </form>
+      <div id="layer" class="layer" hidden>
+        <section id="recents" class="popover" role="dialog" aria-modal="true" aria-labelledby="recents-title" hidden>
+          <header><h2 id="recents-title">Recent documents <span class="key">/ 5</span></h2><button class="close" aria-label="Close recent documents">×</button></header>
+          <input id="recent-search" class="field" placeholder="Find a document…" aria-label="Find a recent document" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="recent-list" spellcheck="false" autocomplete="off">
+          <ul id="recent-list" class="recent-list" role="listbox" aria-label="Recent documents"></ul>
+          <p id="no-results" class="empty" hidden>No matching documents.</p>
+          <footer><span><span class="key">↑ ↓</span> navigate</span><span><span class="key">↵</span> resume <span class="key">&nbsp; esc</span> close</span></footer>
+        </section>
+        <section id="open" class="popover" role="dialog" aria-modal="true" aria-labelledby="open-title" hidden>
+          <header><h2 id="open-title">Open document</h2><button class="close" aria-label="Close open document">×</button></header>
+          <p class="description">Enter a path or choose a file. Known sample names switch documents; other files show an unrendered placeholder.</p>
+          <form id="open-form" autocomplete="off">
+            <input id="open-path" class="field" aria-label="Document path" placeholder="~/Documents/report.pdf" spellcheck="false" autocomplete="off">
+            <div class="open-actions"><button id="choose-file" type="button" class="action">Choose file…</button><button type="submit" class="action primary">Open</button></div>
+          </form>
+          <input id="file-input" type="file" accept=".pdf,.docx" hidden>
+          <footer><span class="key">:open ~/Documents/report.pdf</span><span class="key">esc close</span></footer>
+        </section>
+        <section id="help" class="popover" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
+          <header><h2 id="help-title">A few commands</h2><button class="close" aria-label="Close command help">×</button></header>
+          <dl class="commands">
+            <dt>:open [path]</dt><dd>Open a file or the path picker</dd>
+            <dt>:recent</dt><dd>Toggle the five most recent documents</dd>
+            <dt>:help</dt><dd>Show these commands</dd>
+            <dt>:42</dt><dd>Jump to PDF page 42</dd>
+            <dt>Ctrl+P</dt><dd>Toggle recent documents</dd>
+            <dt>Ctrl+Tab</dt><dd>Return to the previous document</dd>
+            <dt>j / k</dt><dd>Scroll the document</dd>
+            <dt>Esc</dt><dd>Dismiss without switching</dd>
+          </dl>
+        </section>
+      </div>
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    </section>
+    <p class="caption"><span>tv / interaction prototype · sample content</span><span>Try <span class="key">:recent</span> or click <span class="key">recent</span></span></p>
+  </main>
+  <script>
+    (() => {
+      'use strict';
+      const $ = id => document.getElementById(id);
+      const docs = [
+        { id: 0, name: 'the-quiet-reader.pdf', path: '~/Documents/Reading', kind: 'PDF', page: 12, total: 48, title: 'The shape of a quiet tool', lead: 'A good reader gives the page somewhere to live, and leaves the rest of the room empty.' },
+        { id: 1, name: 'ways-of-seeing.pdf', path: '~/Documents/Books', kind: 'PDF', page: 34, total: 176, title: 'Looking, then seeing', lead: 'A collection of sample pages about attention, images, and the space between them.' },
+        { id: 2, name: 'project-notes.docx', path: '~/Documents/Work', kind: 'DOCX', progress: 38, title: 'Notes from the margins', lead: 'Small observations, a few open questions, and a little room to think.' },
+        { id: 3, name: 'a-pattern-language.pdf', path: '~/Documents/Books', kind: 'PDF', page: 81, total: 312, title: 'Patterns we return to', lead: 'The familiar shape of a useful thing often begins with a very small decision.' },
+        { id: 4, name: 'weekend-reading.pdf', path: '~/Downloads', kind: 'PDF', page: 6, total: 24, title: 'Time, set aside', lead: 'Some pages are better read slowly, without a destination in mind.' },
+        { id: 5, name: 'draft-essay.docx', path: '~/Documents/Writing', kind: 'DOCX', progress: 62, title: 'On leaving space', lead: 'A short draft on what remains when the unnecessary parts have been removed.' }
+      ];
+      let active = docs[0], previous = null, recentIds = [1, 2, 3, 4, 5, 0];
+      let overlay = null, rows = [], selected = 0, returnFocus = null, noticeTimer;
+      let commandHistory = [], historyIndex = 0;
+      const scrollPositions = new Map();
+      const place = doc => doc.unrendered ? 'not rendered' : doc.kind === 'PDF' ? `${doc.page} / ${doc.total}` : `${doc.progress}% read`;
+
+      function notify(message) {
+        clearTimeout(noticeTimer);
+        $('notice').textContent = message;
+        $('notice').hidden = false;
+        noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 3500);
+      }
+
+      function setCommand(enabled, value = '') {
+        $('command-form').hidden = !enabled;
+        $('status').hidden = enabled;
+        if (enabled) {
+          $('command-input').value = value;
+          historyIndex = commandHistory.length;
+          $('command-input').focus();
+        }
+      }
+
+      function closeOverlay(restoreFocus = true) {
+        overlay = null;
+        $('layer').hidden = true;
+        for (const id of ['recents', 'open', 'help']) $(id).hidden = true;
+        $('recent-toggle').setAttribute('aria-expanded', 'false');
+        if (restoreFocus) (returnFocus?.isConnected && !returnFocus.closest('[hidden]') ? returnFocus : $('reader')).focus();
+      }
+
+      function showOverlay(id) {
+        const trigger = document.activeElement;
+        setCommand(false);
+        closeOverlay(false);
+        returnFocus = trigger?.closest('#command-form') ? $('reader') : trigger;
+        overlay = id;
+        $('layer').hidden = false;
+        $(id).hidden = false;
+        if (id === 'recents') {
+          $('recent-toggle').setAttribute('aria-expanded', 'true');
+          $('recent-search').value = '';
+          selected = 0;
+          renderRecents();
+          $('recent-search').focus();
+        } else if (id === 'open') {
+          $('open-path').value = '';
+          $('open-path').focus();
+        } else {
+          $('help').querySelector('.close').focus();
+        }
+      }
+
+      function toggleRecents() {
+        if (overlay === 'recents') closeOverlay();
+        else showOverlay('recents');
+      }
+
+      function renderRecents() {
+        const terms = $('recent-search').value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+        rows = recentIds.map(id => docs.find(doc => doc.id === id)).filter(doc => doc && doc.id !== active.id && terms.every(term => `${doc.name} ${doc.path}`.toLowerCase().includes(term))).slice(0, 5);
+        selected = Math.max(0, Math.min(selected, rows.length - 1));
+        $('recent-list').replaceChildren();
+        rows.forEach((doc, index) => {
+          const row = document.createElement('li');
+          row.className = 'recent-row';
+          row.id = `recent-${doc.id}`;
+          row.setAttribute('role', 'option');
+          row.setAttribute('aria-selected', String(index === selected));
+          const icon = document.createElement('span');
+          icon.className = 'file-icon';
+          icon.setAttribute('aria-hidden', 'true');
+          icon.textContent = doc.kind === 'PDF' ? 'PDF' : 'DOC';
+          const copy = document.createElement('span');
+          copy.className = 'file-copy';
+          for (const [className, value] of [['file-name', doc.name], ['file-path', doc.path]]) {
+            const text = document.createElement('span');
+            text.className = className;
+            text.textContent = value;
+            copy.append(text);
+          }
+          const position = document.createElement('span');
+          position.className = 'file-place';
+          position.textContent = place(doc);
+          row.append(icon, copy, position);
+          row.addEventListener('click', () => openDocument(doc));
+          row.addEventListener('pointermove', () => { selected = index; updateSelection(); });
+          $('recent-list').append(row);
+        });
+        $('no-results').hidden = rows.length > 0;
+        updateSelection();
+      }
+
+      function updateSelection() {
+        [...$('recent-list').children].forEach((row, index) => row.setAttribute('aria-selected', String(index === selected)));
+        if (rows[selected]) $('recent-search').setAttribute('aria-activedescendant', `recent-${rows[selected].id}`);
+        else $('recent-search').removeAttribute('aria-activedescendant');
+      }
+
+      function openDocument(doc) {
+        scrollPositions.set(active.id, $('viewport').scrollTop);
+        if (active.id !== doc.id) previous = active;
+        active = doc;
+        recentIds = [doc.id, ...recentIds.filter(id => id !== doc.id)];
+        $('filename').textContent = doc.name;
+        $('filename').title = `${doc.path}/${doc.name}`;
+        $('position').textContent = place(doc);
+        $('sheet-page').textContent = doc.kind === 'PDF' ? doc.page : 'REFLOW';
+        $('running-title').textContent = doc.kind === 'PDF' ? 'Field notes · 01' : 'Writing · text view';
+        $('chapter').textContent = doc.kind === 'PDF' ? 'Chapter two / Attention' : 'Notes / Working draft';
+        $('document-title').textContent = doc.title;
+        $('document-lead').textContent = doc.lead;
+        $('paper').hidden = Boolean(doc.unrendered);
+        $('zoom').textContent = doc.unrendered ? '—' : '100%';
+        $('viewport').querySelector('.unrendered')?.remove();
+        if (doc.unrendered) {
+          const placeholder = document.createElement('p');
+          placeholder.className = 'empty unrendered';
+          placeholder.textContent = `Selected ${doc.name}. Document rendering is not connected in this prototype.`;
+          $('viewport').append(placeholder);
+        }
+        $('viewport').scrollTop = scrollPositions.get(doc.id) || 0;
+        setCommand(false);
+        closeOverlay(false);
+        $('reader').focus();
+      }
+
+      function openPath(value, fromPicker = false) {
+        const path = value.trim().replace(/^(["'])(.*)\1$/, '$2');
+        if (!path) { $('open-path').focus(); return; }
+        const name = path.split(/[\\/]/).pop();
+        let doc = fromPicker ? null : docs.find(item => `${item.path}/${item.name}` === path) || docs.find(item => item.name === path);
+        if (!doc) {
+          const kind = name.toLowerCase().endsWith('.pdf') ? 'PDF' : name.toLowerCase().endsWith('.docx') ? 'DOCX' : 'FILE';
+          doc = { id: docs.length, name, path: path.slice(0, Math.max(0, path.length - name.length - 1)) || 'Selected file', kind, page: 1, total: 1, progress: 0, title: name, lead: '', unrendered: true };
+          docs.push(doc);
+        }
+        openDocument(doc);
+        if (doc.unrendered) { $('position').textContent = 'not rendered'; notify('File selected · rendering is not connected'); }
+      }
+
+      function runCommand(value) {
+        const command = value.trim().replace(/^:/, '');
+        setCommand(false);
+        if (!command) { $('reader').focus(); return; }
+        commandHistory.push(command);
+        if (/^(open|o)(\s|$)/.test(command)) {
+          const path = command.replace(/^(open|o)\s*/, '');
+          if (path) openPath(path); else showOverlay('open');
+        } else if (command === 'recent') toggleRecents();
+        else if (command === 'help') showOverlay('help');
+        else if (/^\d+$/.test(command)) {
+          if (active.kind !== 'PDF' || active.unrendered) notify('Page jumps apply to rendered PDFs');
+          else {
+            active.page = Math.max(1, Math.min(active.total, Number(command)));
+            $('position').textContent = place(active);
+            $('sheet-page').textContent = active.page;
+            $('viewport').scrollTop = 0;
+          }
+          $('reader').focus();
+        } else {
+          notify(`Unknown command: ${command}. Try :help`);
+          $('reader').focus();
+        }
+      }
+
+      $('recent-toggle').addEventListener('click', toggleRecents);
+      $('command-toggle').addEventListener('click', () => { closeOverlay(false); setCommand(true); });
+      $('command-form').addEventListener('submit', event => { event.preventDefault(); runCommand($('command-input').value); });
+      $('open-form').addEventListener('submit', event => { event.preventDefault(); openPath($('open-path').value); });
+      $('recent-search').addEventListener('input', () => { selected = 0; renderRecents(); });
+      $('recent-search').addEventListener('keydown', event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          if (rows.length) selected = (selected + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+          updateSelection();
+        } else if (event.key === 'Enter') {
+          event.preventDefault();
+          if (rows[selected]) openDocument(rows[selected]);
+        }
+      });
+      $('command-input').addEventListener('keydown', event => {
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          const prefix = $('command-input').value.trim();
+          const matches = ['open', 'recent', 'help'].filter(command => command.startsWith(prefix));
+          if (matches.length === 1) $('command-input').value = matches[0];
+          else notify(matches.length ? matches.map(command => `:${command}`).join(' · ') : 'No matching command');
+        } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+          event.preventDefault();
+          historyIndex = Math.max(0, Math.min(commandHistory.length, historyIndex + (event.key === 'ArrowUp' ? -1 : 1)));
+          $('command-input').value = commandHistory[historyIndex] || '';
+        }
+      });
+      document.querySelectorAll('.close').forEach(button => button.addEventListener('click', () => closeOverlay()));
+      $('layer').addEventListener('click', event => { if (event.target === $('layer')) closeOverlay(); });
+      $('choose-file').addEventListener('click', () => $('file-input').click());
+      $('file-input').addEventListener('change', event => {
+        const file = event.target.files[0];
+        if (file) openPath(file.name, true);
+        event.target.value = '';
+      });
+      $('viewport').addEventListener('pointerdown', () => { if (!overlay && $('command-form').hidden) $('reader').focus({ preventScroll: true }); });
+      document.addEventListener('keydown', event => {
+        const editing = event.target.matches('input, textarea, [contenteditable="true"]');
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          if (overlay) closeOverlay();
+          else { setCommand(false); $('reader').focus(); }
+          return;
+        }
+        if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
+          event.preventDefault(); toggleRecents(); return;
+        }
+        if (overlay && event.key === 'Tab') {
+          const focusable = [...$(overlay).querySelectorAll('button, input:not([hidden])')].filter(element => !element.hidden);
+          const first = focusable[0], last = focusable[focusable.length - 1];
+          if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+          else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+          return;
+        }
+        if (editing || overlay || event.altKey || event.metaKey) return;
+        if (event.ctrlKey && event.key === 'Tab') {
+          event.preventDefault();
+          if (previous) openDocument(previous); else notify('No previous document in this session');
+        } else if (event.ctrlKey && event.key.toLowerCase() === 'o') {
+          event.preventDefault(); showOverlay('open');
+        } else if (event.ctrlKey) return;
+        else if (event.key === ':') { event.preventDefault(); setCommand(true); }
+        else if (event.key === 'j' || event.key === 'k' || event.key === ' ') {
+          event.preventDefault();
+          const delta = event.key === ' ' ? $('viewport').clientHeight * (event.shiftKey ? -.85 : .85) : event.key === 'j' ? 60 : -60;
+          $('viewport').scrollBy({ top: delta });
+        }
+      });
+      $('filename').title = `${active.path}/${active.name}`;
+    })();
+  </script>
+</body>
+</html>

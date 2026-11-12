@@ -1,0 +1,261 @@
+# Thing Viewer (tv)
+
+A minimal Rust document reader inspired by [Zathura](https://github.com/pwmt/zathura).
+Open quickly, return to your place, and switch recent documents without leaving
+the keyboard. PDF uses its original pages; DOCX gets a fast, reflowed reading view.
+
+**Status: native reader shell.** `nix run` launches the GPUI application. Real PDF
+page rendering, navigation, rotation, page-color inversion, persistent recents,
+and automatic resume work. PDF search/selection and DOCX rendering remain planned.
+Format checkboxes stay unchecked until their full criteria pass.
+
+Read [the design](docs/design.md) for startup behavior, shortcuts, storage,
+rendering, GPUI versus Rune, and implementation milestones.
+
+Read the [UI contract](docs/ui/README.md) for native controls and overlay behavior.
+The [earlier HTML sketch](docs/ui/index.html) remains a design reference; the Rust
+app is the working frontend.
+
+## Run
+
+```sh
+nix run
+nix run . -- /path/to/document.pdf
+```
+
+The first command resumes the last successfully opened document and its reading
+position. A first launch opens an empty reader; use `:open` to choose a file.
+A graphical Wayland or X11 session and a compatible Vulkan GPU/driver are
+required. Nix supplies the native libraries and PDFium; it uses the desktop's GPU
+driver. The first build compiles GPUI and can take several minutes.
+
+## Reader controls
+
+The document fills the window. A 24-pixel buffer line overlays its bottom edge,
+matching the reader's background. It shows the filename, page count, a small `:`
+control, and zoom/rotation when changed. Fit-page and scrolling keep the bottom
+of the page clear of the line. Typing `:` opens command input. Secondary details
+hide when space is tight. Highlighting and editing remain future work.
+
+| Key or command | Action |
+| --- | --- |
+| `h j k l` / arrows | Pan left, down, up, right |
+| `H` / `L` | Pan horizontally by most of a viewport |
+| `J` / `K`, Page Down / Up | Next / previous PDF page |
+| Space / Shift+Space | Scroll down / up by most of a viewport |
+| `r` / `R` | Rotate clockwise / counterclockwise by 90° |
+| Ctrl+`+` / Ctrl+`-` (also `+` / `-`) | Zoom in / out; Ctrl+`=` also zooms in |
+| `w` / `f` | Fit width / fit page |
+| Home / End, `:42` | First / last page, or go to page 42 |
+| `:open [path]`, Ctrl+O | Open file/path overlay, or open a path directly |
+| `:recent`, Ctrl+P | Toggle searchable recents, up to four cover cards |
+| Tab / Shift+Tab in `:open …` or path picker | Complete folders and PDF paths; cycle matches |
+| Ctrl+Tab | Switch to the previous document |
+| `:darkmode-toggle` | Toggle PDF color inversion, including images |
+| `:rotate`, `:rotate-back` | Rotate clockwise / counterclockwise |
+| `:fit-width`, `:fit-page` | Set fit mode |
+| `:help` | Open shortcut overlay |
+| `:quit` / `:q`, F11 | Quit, or toggle fullscreen |
+
+Command input supports Unicode, paste, selection, arrow keys, history, and Tab
+completion. Path completion at the end of input supports relative/absolute paths, `~/`, directories,
+spaces, and quoted paths. Matching folders appear before PDF files. Filesystem
+lookups run off-thread; suggestions appear above the command line or inside the
+path picker. Escape first closes suggestions, then returns to reading.
+
+Recents shows the latest four other documents as first-page covers, with a small
+name and total page count beneath. Type to replace the “Recent” heading with a
+search query; clearing it restores the heading. A bookmark badge on each cover shows the saved
+page number. Covers retain their original colors and orientation while you read,
+rotate, or invert a document. They are cached on open; showing recents does not
+reopen or re-render files. Cards wrap to fit the window. Arrows select; Enter or a
+click resumes. Recents filters up to 100 saved documents, excludes the active file,
+and restores each document's page, rotation, fit, colors, and scroll offset across
+restarts. PDFs are currently viewed one page at a time; continuous scrolling is planned.
+
+Rapid paging keeps one render in flight and coalesces further input to the latest
+destination. Completed pages remain visible during key repeat; repeated keys at
+the first or last page do not trigger redundant renders. Replaced GPU images
+are released after the replacement frame, keeping in-flight textures alive.
+
+## Local history and memory
+
+History lives in `$XDG_STATE_HOME/thing-viewer/state.sqlite3`, defaulting to
+`~/.local/state/thing-viewer/state.sqlite3`. Small first-page covers live in
+`$XDG_CACHE_HOME/thing-viewer/covers`, defaulting to `~/.cache/thing-viewer/covers`.
+`nix run` uses these normal home directories: rebuilding or leaving a Nix shell
+does not clear them. Paths use their absolute native bytes, including non-UTF-8
+filenames. Symlink aliases and moved-file relocation remain future work.
+
+A background worker owns SQLite and cache I/O. Reading positions save after
+250 ms of inactivity, with a one-second maximum delay during continuous movement,
+and flush on switching, `:quit`, and window close. Successful opens set recency;
+failed opens preserve history. A missing last document opens recents. A damaged,
+locked, or newer database reports an error while leaving reading available.
+An older tv instance cannot overwrite a file's position after a newer instance
+has opened it. Settings and command-line history are not persisted yet.
+
+Only the active cover and four recent covers stay decoded in memory (at most
+about 0.62 MiB of pixel data); the other history entries are metadata. Opening
+recents loads cached cover files in the background, without parsing the PDFs.
+Deleting the disposable cover cache leaves PDF placeholders until files reopen.
+The reader loads PDFium only when a document is needed, renders directly in
+GPUI's BGRA format, limits PDFium's image cache, and starts at the actual window
+size to avoid a redundant initial raster. Page rasters remain capped at 4096 px
+per dimension. GPUI, fonts, PDFium, and the graphics driver add fixed overhead;
+the total RSS also includes shared libraries. Compare the same PDF, viewport,
+scale, reading position, and cache state; `/proc/<pid>/smaps_rollup` exposes both
+RSS and proportional set size (PSS).
+
+## Proposed direction
+
+- Minimal reader: full-window document, background-matched buffer overlay, temporary controls.
+- Vim-style `:` command input in the bottom bar; `:open` opens a file/path
+  overlay with path completion, and `:recent` toggles four recent cover cards.
+- Automatic resume; saved page, position, zoom.
+- `Ctrl+P` fuzzy recents; `Ctrl+Tab` previous document.
+- PDF: PDFium, bounded raster size, off-thread rendering; a richer cache follows.
+- DOCX: native Rust reflow; paragraph anchors preserve place across resize.
+- SQLite history; local settings.
+- GPUI 0.2.2 implements the native shell. Rune remains a recorded alternative.
+
+## Format support checklist
+
+This is the proposed format roadmap for tv. **PDF rendering works partially;
+complete support is not checked off yet.** Unchecked entries still have missing
+capabilities or validation. PDF and DOCX define the first release; later groups
+expand coverage after that reading loop works.
+
+### First release
+
+- [ ] **PDF** (`.pdf`) → fixed pages through PDFium; text selection, search,
+  links, outline, rotation, fit modes, and page/viewport restoration. Include
+  scanned pages, mixed page sizes, and password-protected files in validation.
+  Implemented: page rasterization, pan/zoom, page navigation, rotation, color
+  inversion, persistent reading positions, automatic resume, and document
+  switching. Search, selection, links, outline, passwords, and the broader
+  fixture corpus remain outstanding.
+- [ ] **Word DOCX** (`.docx`) → native semantic blocks and reflow; paragraphs,
+  headings, lists, basic tables, links, and inline images. Restore a block/text
+  anchor. Approximate formatting is intentional; Word pagination is not a goal.
+
+### Text and ebooks
+
+- [ ] **Plain text** (`.txt`, `.text`, `.log`) → virtualized text view; encoding
+  handling, wrapping, search, selection, and text-offset restoration.
+- [ ] **Markdown** (`.md`, `.markdown`) → rendered reflow using text blocks;
+  headings, lists, code, tables, links, and local images; block/text anchors.
+- [ ] **EPUB** (`.epub`, DRM-free) → chapter-based reflow; navigation, common
+  formatting, embedded images, and chapter/text anchors.
+- [ ] **OpenDocument text** (`.odt`, `.fodt`) → semantic text import into the
+  reflow viewport; headings, lists, tables, images, and block/text anchors.
+- [ ] **Rich Text Format** (`.rtf`) → semantic text import with basic formatting;
+  search, selection, and block/text anchors.
+- [ ] **Local HTML** (`.html`, `.htm`) → document-oriented reflow with a defined
+  formatting subset; local resources only, no JavaScript or automatic remote
+  fetching. Restore a content anchor; full browser compatibility is not a goal.
+
+### Images
+
+Each image format uses the same pan/zoom viewport and saves fit mode, scale, and
+normalized position. Validate orientation, transparency, and color handling as
+applicable. Image support does not imply OCR, text search, or text selection.
+
+- [ ] **PNG** (`.png`) → raster image decoding and display.
+- [ ] **JPEG** (`.jpg`, `.jpeg`) → raster image decoding; honor EXIF orientation.
+- [ ] **WebP** (`.webp`) → raster display, including animation controls.
+- [ ] **GIF** (`.gif`) → frame-based display with play/pause and bounded decoding.
+- [ ] **AVIF** (`.avif`) → raster display; sequence behavior must be defined and
+  validated before marking complete.
+- [ ] **BMP** (`.bmp`) → raster image decoding and display.
+- [ ] **TIFF** (`.tif`, `.tiff`) → raster pages, including multipage navigation;
+  save page index plus viewport position.
+- [ ] **SVG** (`.svg`) → vector rendering at the current scale; local, static
+  content with no scripts or automatic external resource fetching.
+
+### Comics and specialist documents
+
+- [ ] **CBZ** (`.cbz`) → ZIP image sequence; natural page ordering, page navigation,
+  and page/viewport restoration using the image viewport.
+- [ ] **CBR** (`.cbr`) → RAR image sequence through an additional archive adapter;
+  same reading behavior as CBZ.
+- [ ] **CB7** (`.cb7`) → 7z image sequence through an additional archive adapter;
+  same reading behavior as CBZ.
+- [ ] **CBT** (`.cbt`) → tar image sequence; same reading behavior as CBZ.
+- [ ] **DjVu** (`.djvu`, `.djv`) → dedicated paged decoder; multipage rendering,
+  page/viewport restoration, and text features when a usable text layer exists.
+- [ ] **PostScript / EPS** (`.ps`, `.eps`) → separate interpreter/rasterizer
+  adapter; fixed-page viewing and page/viewport restoration. PDFium is not the
+  proposed interpreter for these formats.
+- [ ] **XPS / OpenXPS** (`.xps`, `.oxps`) → dedicated fixed-layout adapter;
+  page rendering, navigation, and page/viewport restoration.
+
+### Deferred candidates
+
+These remain discovery work, outside the committed format roadmap. Each needs
+its own rendering design before implementation is scheduled.
+
+- [ ] **Legacy Word** (`.doc`) → separate binary-format importer; DOCX support
+  does not cover it.
+- [ ] **Spreadsheets** (`.xlsx`, `.xls`, `.ods`) → sheet/grid viewport and cell
+  anchors; displaying cached values rather than recalculating formulas.
+- [ ] **Presentations** (`.pptx`, `.ppt`, `.odp`) → slide renderer and slide
+  anchors; no presentation editing.
+- [ ] **Other ebooks** (`.mobi`, `.azw3`, DRM-free) → dedicated importers into
+  the reflow viewport.
+
+### When a format can be checked off
+
+Opening one sample is not enough. Mark an entry complete only after representative
+fixtures verify visible content, format-specific navigation, zoom or reflow,
+position restoration, and clear handling of malformed or unsupported input.
+Verify selection, search, links, and outline wherever the format and adapter
+provide them. Record deliberate limitations alongside the checked entry.
+
+Begin with actual PDF and DOCX rendering and selection. Prove those paths before
+expanding formats; add resume and recents around a working reader. Shared viewport,
+text, and image components should make later formats cheaper without forcing
+reflowed text into a fixed-page model.
+
+## Development
+
+The flake targets Linux on x86_64 and aarch64. It supplies Rust, Cargo, rustfmt,
+Clippy, rust-analyzer, nixfmt, and the native GPUI/PDFium dependencies. GPUI and
+PDFium bindings use exact releases; the Nix lock pins the engine. Cargo locks
+`libc` at 0.2.186 because GPUI's transitive `xattr` uses an alias removed in newer
+releases; preserve that compatibility until upgrading the upstream dependency.
+
+Nix must have `nix-command` and `flakes` enabled. Inside a Git checkout, Nix only
+includes tracked files: add newly created source files with `git add <path>`.
+
+```sh
+nix develop
+cargo run -- --help
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+Build or check the application directly:
+
+```sh
+nix build
+nix run . -- --help
+nix flake check
+nix fmt
+```
+
+`flake.lock` pins Nixpkgs and its Rust toolchain; `Cargo.lock` pins Rust
+dependencies. Update them deliberately. `.envrc` supports optional direnv use;
+the normal `nix develop` workflow does not require direnv.
+
+## Planned first release
+
+- Keyboard and mouse navigation, zoom, search, text selection, and outline.
+- Resume the last document when launched without a file; restore each file's place.
+- Fuzzy recent documents with pinned entries and an instant previous-document action.
+- PDF page rendering and native text-first DOCX viewing.
+- Local state, configurable keys, and no background service.
+
+Linux comes first. See the design for toolkit selection criteria and performance
+targets.

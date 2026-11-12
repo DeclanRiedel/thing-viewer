@@ -1,0 +1,34 @@
+[package]
+name = "thing-viewer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+default-run = "tv"
+description = "A minimal document reader with fast resume and recent document switching"
+publish = false
+
+[dependencies]
+anyhow = "1"
+flume = "0.11"
+gpui = { version = "=0.2.2", default-features = false, features = ["wayland", "x11"] }
+image = { version = "0.25", default-features = false }
+pdfium-render = { version = "=0.9.5", default-features = false, features = ["pdfium_7881", "image_025"] }
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
+unicode-segmentation = "1.12"
+
+[[bin]]
+name = "tv"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
