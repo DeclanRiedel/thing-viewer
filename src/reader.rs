@@ -104,10 +104,18 @@ pub struct Reader {
     tools: tools::Tools,
     flow: flow::Flow,
     word: word::Word,
+    settings: crate::settings::Settings,
+    no_history: bool,
 }
 
 impl Reader {
-    pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+    pub fn new(
+        path: Option<PathBuf>,
+        settings: crate::settings::Settings,
+        no_history: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let entity = cx.new(|cx| {
             let (worker, responses) = pdf::Worker::new();
             let searches = worker.searches.clone();
@@ -124,7 +132,7 @@ impl Reader {
                 }
             })
             .detach();
-            let (state, events) = state::Worker::new();
+            let (state, events) = state::Worker::new(!no_history);
             cx.spawn(async move |weak, cx| {
                 while let Ok(event) = events.recv_async().await {
                     if weak
@@ -184,8 +192,14 @@ impl Reader {
                 completions: None,
                 completion_generation: 0,
                 tools: tools::Tools::default(),
-                flow: flow::Flow::default(),
+                flow: flow::Flow {
+                    enabled: settings.continuous,
+                    budget: settings.cache_mb as usize * 1024 * 1024,
+                    ..flow::Flow::default()
+                },
                 word: word::Word::default(),
+                settings,
+                no_history,
             }
         });
         entity.update(cx, |reader, _| {
@@ -368,7 +382,7 @@ impl Reader {
             .chain(self.recent.iter())
             .find(|session| session.path == path)
             .map(|session| session.view)
-            .unwrap_or_default();
+            .unwrap_or_else(|| self.settings.view());
         self.entry = None;
         self.overlay = None;
         self.word.generation += 1;
@@ -715,7 +729,11 @@ impl Reader {
             return;
         }
         self.history.push(text.clone());
-        match controls::parse(&text) {
+        self.run_command(&text, cx);
+    }
+
+    fn run_command(&mut self, text: &str, cx: &mut Context<Self>) {
+        match controls::parse(text) {
             Ok(Command::Open(Some(path))) => self.open_path(path.into(), cx),
             Ok(Command::Open(None)) => self.begin(Entry::Open, cx),
             Ok(Command::Recent) => self.toggle_recent(cx),
@@ -743,6 +761,39 @@ impl Reader {
             Ok(Command::Back) => self.navigate(false, cx),
             Ok(Command::Forward) => self.navigate(true, cx),
             Ok(Command::Continuous) => self.toggle_flow(cx),
+            Ok(Command::Next(delta)) => self.change_view(|v, p| v.turn(delta, p), cx),
+            Ok(Command::Set(key, value)) => {
+                let mut settings = self.settings.clone();
+                match settings.set(&key, &value) {
+                    Err(error) => self.message = error.to_string(),
+                    Ok(()) => {
+                        self.flow.budget = settings.cache_mb as usize * 1024 * 1024;
+                        self.clear_flow();
+                        if self.flow.enabled != settings.continuous && self.word.document.is_none()
+                        {
+                            self.toggle_flow(cx);
+                        }
+                        if key == "zoom" || key == "fit" {
+                            let fit = settings.view().fit;
+                            self.change_view(|v, _| v.fit = fit, cx);
+                        }
+                        self.settings = settings.clone();
+                        let task = cx
+                            .background_executor()
+                            .spawn(async move { settings.save() });
+                        cx.spawn(async move |weak, cx| {
+                            if let Err(error) = task.await {
+                                let _ = weak.update(cx, |r, cx| {
+                                    r.message = format!("Cannot save settings: {error:#}");
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
+                        self.message = format!("{key} = {value}");
+                    }
+                }
+            }
             Err(error) => {
                 self.message = error;
                 cx.notify();
@@ -867,7 +918,11 @@ impl Reader {
     }
 
     pub(crate) fn field_colors(&self) -> (u32, u32, u32, u32) {
-        (TEXT, MUTED, 0x425b49, ACCENT)
+        if self.settings.theme == "light" {
+            (0x202922, 0x59685f, 0xc9decf, 0x346547)
+        } else {
+            (TEXT, MUTED, 0x425b49, ACCENT)
+        }
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1016,6 +1071,18 @@ impl Reader {
             }
             return;
         }
+        let binding = format!(
+            "{}{}{}{}",
+            if modifiers.control { "ctrl-" } else { "" },
+            if modifiers.alt { "alt-" } else { "" },
+            if modifiers.shift { "shift-" } else { "" },
+            key.to_ascii_lowercase()
+        );
+        if let Some(command) = self.settings.keys.get(&binding).cloned() {
+            self.run_command(&command, cx);
+            window.prevent_default();
+            return;
+        }
         if (modifiers.control && key == "c") || (!modifiers.control && key == "y") {
             self.copy_selection(cx);
             window.prevent_default();
@@ -1101,6 +1168,28 @@ impl Reader {
         cx.stop_propagation();
     }
 
+    fn color(&self, value: u32) -> Rgba {
+        rgb(if self.settings.theme == "light" {
+            match value {
+                BG => 0xf3f5f2,
+                TEXT => 0x202922,
+                MUTED => 0x59685f,
+                ACCENT => 0x346547,
+                0x222a26 => 0xffffff,
+                0x435348 => 0xc7d1c9,
+                0x344339 => 0xdce9df,
+                0x2a372f => 0xedf3ef,
+                0x141a16 => 0xe3e9e5,
+                0x262b28 => 0xe1e5e0,
+                0xa6c5ad => 0x487950,
+                0x344139 => 0xcdd8cf,
+                _ => value,
+            }
+        } else {
+            value
+        })
+    }
+
     fn status(&self, cx: &mut Context<Self>) -> AnyElement {
         let width = f32::from(self.viewport.width);
         let base = div()
@@ -1109,7 +1198,7 @@ impl Reader {
             .left_0()
             .w_full()
             .h(px(BUFFER_HEIGHT))
-            .bg(rgb(BG))
+            .bg(self.color(BG))
             .flex()
             .items_center()
             .gap_2()
@@ -1117,7 +1206,7 @@ impl Reader {
             .text_size(px(10.))
             .line_height(px(BUFFER_HEIGHT))
             .font_family("monospace")
-            .text_color(rgb(TEXT));
+            .text_color(self.color(TEXT));
         if matches!(self.entry, Some(Entry::Command | Entry::Search)) {
             return base
                 .text_size(px(12.))
@@ -1159,13 +1248,16 @@ impl Reader {
                 .child(text),
         );
         if self.renders.pending().is_some() {
-            bar = bar.child(div().text_color(rgb(MUTED)).child("…"));
+            bar = bar.child(div().text_color(self.color(MUTED)).child("…"));
+        }
+        if self.no_history {
+            bar = bar.child(div().text_color(self.color(MUTED)).child("private"));
         }
         if let Some(session) = &self.active {
             if session.view.rotation != 0 && width >= 260. {
                 bar = bar.child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(self.color(MUTED))
                         .child(format!("{}°", u16::from(session.view.rotation) * 90)),
                 );
             }
@@ -1174,12 +1266,12 @@ impl Reader {
             {
                 bar = bar.child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(self.color(MUTED))
                         .child(format!("{}%", (scale * 100.).round() as i32)),
                 );
             }
             if width >= 120. {
-                bar = bar.child(div().text_color(rgb(TEXT)).child(format!(
+                bar = bar.child(div().text_color(self.color(TEXT)).child(format!(
                     "{}{}/{}",
                     if self.word.document.is_some() {
                         "block "
@@ -1194,7 +1286,7 @@ impl Reader {
         bar.child(
             div()
                 .id("command-button")
-                .text_color(rgb(TEXT))
+                .text_color(self.color(TEXT))
                 .cursor_pointer()
                 .px_1()
                 .child(":")
@@ -1207,16 +1299,21 @@ impl Reader {
         let mut list = div()
             .w_full()
             .p_1()
-            .bg(rgb(0x222a26))
+            .bg(self.color(0x222a26))
             .rounded_md()
             .border_1()
-            .border_color(rgb(0x435348))
+            .border_color(self.color(0x435348))
             .shadow_lg()
-            .text_color(rgb(TEXT))
+            .text_color(self.color(TEXT))
             .text_size(px(12.));
         if let Some(completions) = &self.completions {
             if let Some(message) = &completions.message {
-                list = list.child(div().p_2().text_color(rgb(MUTED)).child(message.clone()));
+                list = list.child(
+                    div()
+                        .p_2()
+                        .text_color(self.color(MUTED))
+                        .child(message.clone()),
+                );
             }
             let start = completions
                 .selected
@@ -1234,7 +1331,9 @@ impl Reader {
                         .text_ellipsis()
                         .whitespace_nowrap()
                         .cursor_pointer()
-                        .when(index == completions.selected, |item| item.bg(rgb(0x344339)))
+                        .when(index == completions.selected, |item| {
+                            item.bg(self.color(0x344339))
+                        })
                         .child(candidate.label.clone())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |reader, _, _, cx| {
@@ -1311,9 +1410,9 @@ impl Reader {
             .max_h((self.viewport.height - px(32.)).max(px(80.)))
             .overflow_y_scroll()
             .p(px(if recent { 12. } else { 16. }))
-            .bg(rgb(0x222a26))
+            .bg(self.color(0x222a26))
             .border_1()
-            .border_color(rgb(0x435348))
+            .border_color(self.color(0x435348))
             .rounded_lg()
             .shadow_lg()
             .flex()
@@ -1336,7 +1435,7 @@ impl Reader {
                         div()
                             .id("close-overlay")
                             .cursor_pointer()
-                            .text_color(rgb(MUTED))
+                            .text_color(self.color(MUTED))
                             .child("×")
                             .on_click(cx.listener(|reader, _, _, cx| reader.dismiss(cx))),
                     ),
@@ -1356,7 +1455,7 @@ impl Reader {
                             .pl(px(8. + heading.depth as f32 * 12.))
                             .rounded_sm()
                             .cursor_pointer()
-                            .when(i == self.selected, |row| row.bg(rgb(0x344339)))
+                            .when(i == self.selected, |row| row.bg(self.color(0x344339)))
                             .child(format!("{}  ·  {}", heading.title, page + 1))
                             .on_click(cx.listener(move |reader, _, _, cx| reader.go_to(page, cx))),
                     );
@@ -1365,7 +1464,7 @@ impl Reader {
             Some(Overlay::Recent) => {
                 let matches = self.matches();
                 if matches.is_empty() {
-                    panel = panel.child(div().py_5().text_color(rgb(MUTED)).child(
+                    panel = panel.child(div().py_5().text_color(self.color(MUTED)).child(
                         if self.recent.is_empty() {
                             "No recent documents yet."
                         } else {
@@ -1402,19 +1501,19 @@ impl Reader {
                                 .rounded_md()
                                 .cursor_pointer()
                                 .border_1()
-                                .border_color(rgb(if index == self.selected {
+                                .border_color(self.color(if index == self.selected {
                                     0xa6c5ad
                                 } else {
                                     0x344139
                                 }))
-                                .hover(|card| card.bg(rgb(0x2a372f)))
+                                .hover(|card| card.bg(self.color(0x2a372f)))
                                 .child(
                                     div()
                                         .relative()
                                         .w_full()
                                         .h(px(thumb_height))
                                         .overflow_hidden()
-                                        .bg(rgb(0x141a16))
+                                        .bg(self.color(0x141a16))
                                         .rounded_sm()
                                         .when_some(session.cover.clone(), |preview, cover| {
                                             preview.child(
@@ -1431,7 +1530,7 @@ impl Reader {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .text_color(rgb(MUTED))
+                                                .text_color(self.color(MUTED))
                                                 .child(
                                                     if session.path.extension().is_some_and(|e| {
                                                         e.eq_ignore_ascii_case("docx")
@@ -1453,8 +1552,11 @@ impl Reader {
                                         .text_size(px(12.))
                                         .child(name),
                                 )
-                                .child(div().text_color(rgb(MUTED)).text_size(px(10.)).child(
-                                    format!(
+                                .child(
+                                    div()
+                                        .text_color(self.color(MUTED))
+                                        .text_size(px(10.))
+                                        .child(format!(
                                             "{} {}",
                                             session.pages,
                                             if session
@@ -1466,8 +1568,8 @@ impl Reader {
                                             } else {
                                                 "pages"
                                             }
-                                        ),
-                                ))
+                                        )),
+                                )
                                 .on_click(cx.listener(move |reader, _, _, cx| {
                                     reader.open_path(path.clone(), cx)
                                 })),
@@ -1487,7 +1589,7 @@ impl Reader {
                             .flex()
                             .justify_between()
                             .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_color(self.color(MUTED))
                             .child(
                                 div()
                                     .id("choose-file")
@@ -1501,7 +1603,7 @@ impl Reader {
                                 div()
                                     .id("open-path")
                                     .cursor_pointer()
-                                    .text_color(rgb(ACCENT))
+                                    .text_color(self.color(ACCENT))
                                     .child("open ↵")
                                     .on_click(cx.listener(|reader, _, _, cx| reader.execute(cx))),
                             ),
@@ -1532,7 +1634,7 @@ impl Reader {
                             .flex()
                             .gap_3()
                             .text_size(px(12.))
-                            .child(div().w(px(175.)).text_color(rgb(ACCENT)).child(keys))
+                            .child(div().w(px(175.)).text_color(self.color(ACCENT)).child(keys))
                             .child(action),
                     );
                 }
@@ -1620,7 +1722,31 @@ impl Render for Reader {
                 px(-(area[1] * width * ratio - 40.).max(0.)),
             ));
         }
-        let raster = (width * window.scale_factor()).round().clamp(64., 4096.) as i32;
+        let mut raster = (width * window.scale_factor()).round().clamp(64., 4096.) as i32;
+        if self.flow.enabled {
+            let ratio = self
+                .tools
+                .ratios
+                .iter()
+                .copied()
+                .map(|r| {
+                    if self
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.view.rotation % 2 == 1)
+                    {
+                        1. / r
+                    } else {
+                        r
+                    }
+                })
+                .fold(1.414_f32, f32::max);
+            raster = raster.min(
+                (self.flow.budget as f32 / (4. * ratio * 3.))
+                    .sqrt()
+                    .max(64.) as i32,
+            );
+        }
         if self.word.document.is_none() && self.flow.enabled && self.flow.width != raster {
             self.clear_flow();
             self.flow.width = raster;
@@ -1663,14 +1789,14 @@ impl Render for Reader {
             .overflow_scroll()
             .track_scroll(&self.scroll)
             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
-            .bg(rgb(BG));
+            .bg(self.color(BG));
         if self.word.document.is_some() {
             document = div()
                 .id("document")
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .bg(rgb(BG))
+                .bg(self.color(BG))
                 .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                 .child(self.word_view(cx));
         } else if self.flow.enabled && self.active.is_some() {
@@ -1679,7 +1805,7 @@ impl Render for Reader {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .bg(rgb(BG))
+                .bg(self.color(BG))
                 .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
                 .child(self.flow_view(cx));
         } else if let Some(image) = &self.image {
@@ -1715,7 +1841,7 @@ impl Render for Reader {
                             .id("empty-open")
                             .cursor_pointer()
                             .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(self.color(MUTED))
                             .child("Open document")
                             .on_click(
                                 cx.listener(|reader, _, _, cx| reader.begin(Entry::Open, cx)),
@@ -1728,8 +1854,8 @@ impl Render for Reader {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(self.color(BG))
+            .text_color(self.color(TEXT))
             .text_size(px(13.))
             .font_family("sans-serif")
             .track_focus(&self.focus)

@@ -60,12 +60,20 @@ pub enum Command {
     Back,
     Forward,
     Continuous,
+    Set(String, String),
+    Next(i32),
 }
 
 pub fn parse(input: &str) -> Result<Command, String> {
     let input = input.trim().trim_start_matches(':');
     let (verb, argument) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
     let argument = argument.trim();
+    if verb == "set" {
+        return argument
+            .split_once(char::is_whitespace)
+            .map(|(k, v)| Command::Set(k.into(), v.trim().into()))
+            .ok_or_else(|| "Usage: :set <name> <value>".into());
+    }
     if verb == "search" {
         return Ok(Command::Search(argument.into()));
     }
@@ -98,6 +106,8 @@ pub fn parse(input: &str) -> Result<Command, String> {
         "back" => Ok(Command::Back),
         "forward" => Ok(Command::Forward),
         "continuous-toggle" => Ok(Command::Continuous),
+        "next-page" => Ok(Command::Next(1)),
+        "previous-page" => Ok(Command::Next(-1)),
         "q" | "quit" => Ok(Command::Quit),
         "darkmode-toggle" => Ok(Command::Dark),
         "rotate" => Ok(Command::Rotate(true)),
@@ -126,6 +136,9 @@ pub const COMMANDS: &[&str] = &[
     "back",
     "forward",
     "continuous-toggle",
+    "set",
+    "next-page",
+    "previous-page",
 ];
 
 #[cfg(test)]

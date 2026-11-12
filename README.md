@@ -31,6 +31,28 @@ numbering, inline emphasis, equations, nested tables, tracked insertions/deletio
 and floating image placement do not have Word's full layout semantics. Imports
 never fetch remote resources or extract ZIP files to disk.
 
+Settings live at `$XDG_CONFIG_HOME/thing-viewer/config.toml` (default
+`~/.config/thing-viewer/config.toml`). `:set theme light`, `:set fit page`,
+`:set zoom 1.25`, `:set cache_mb 32`, and `:set continuous true` apply and save
+settings. Themes affect the shell independently of PDF color inversion. Cache
+limits also cap continuous-mode raster resolution on high-DPI displays.
+
+```toml
+theme = "dark"
+fit = "width"
+zoom = 1.0
+cache_mb = 32
+continuous = false
+
+[keys]
+"ctrl-d" = "next-page"
+"ctrl-u" = "previous-page"
+"t" = "outline"
+```
+
+`tv --no-history [FILE]` skips history reads, automatic resume, position writes,
+and cover-cache writes. A small `private` indicator marks that launch.
+
 Read [the design](docs/design.md) for startup behavior, shortcuts, storage,
 rendering, GPUI versus Rune, and implementation milestones.
 

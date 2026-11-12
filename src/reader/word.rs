@@ -67,7 +67,10 @@ impl Reader {
             self.recent.insert(0, old);
         }
         let stored = self.recent.iter().find(|s| s.path == path).cloned();
-        let view = stored.as_ref().map(|s| s.view).unwrap_or_default();
+        let view = stored
+            .as_ref()
+            .map(|s| s.view)
+            .unwrap_or_else(|| self.settings.view());
         let scroll = stored.as_ref().map(|s| s.scroll).unwrap_or_default();
         self.recent.retain(|s| s.path != path);
         self.pages = document.blocks.len() as u32;
@@ -97,6 +100,13 @@ impl Reader {
                 _ => None,
             })
             .collect();
+        if let Some(old) = self.word.document.take() {
+            for block in &old.blocks {
+                if let Block::Image(image) = block {
+                    self.retired_images.push(image.clone());
+                }
+            }
+        }
         self.word.document = Some(Arc::new(document));
         self.word.selected = None;
         self.word.list.reset(self.pages as usize);
@@ -150,9 +160,11 @@ impl Reader {
             .py_2()
             .text_size(px(17. * scale))
             .line_height(rems(1.6))
-            .text_color(rgb(TEXT))
+            .text_color(self.color(TEXT))
             .when(found, |r| r.bg(rgba(0xc49b2830)))
-            .when(self.word.selected == Some(index), |r| r.bg(rgb(0x344339)))
+            .when(self.word.selected == Some(index), |r| {
+                r.bg(self.color(0x344339))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |reader, _, _, cx| {
@@ -183,7 +195,7 @@ impl Reader {
                         div()
                             .id(("word-link", i))
                             .text_size(px(12.))
-                            .text_color(rgb(ACCENT))
+                            .text_color(self.color(ACCENT))
                             .cursor_pointer()
                             .child(link.clone())
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -207,7 +219,7 @@ impl Reader {
                                 .min_w_0()
                                 .p_2()
                                 .border_1()
-                                .border_color(rgb(MUTED))
+                                .border_color(self.color(MUTED))
                                 .child(text.clone()),
                         );
                     }

@@ -6,6 +6,7 @@ mod input;
 mod pdf;
 mod reader;
 mod render_queue;
+mod settings;
 mod state;
 mod text;
 
@@ -13,7 +14,9 @@ use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, px, size};
 use std::{path::PathBuf, process::ExitCode};
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let no_history = args.iter().any(|a| a == "--no-history");
+    args.retain(|a| a != "--no-history");
 
     if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
         println!("tv {}", env!("CARGO_PKG_VERSION"));
@@ -40,6 +43,10 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let path = args.first().map(PathBuf::from);
+    let settings = settings::Settings::load().unwrap_or_else(|error| {
+        eprintln!("tv: {error:#}; using default settings");
+        settings::Settings::default()
+    });
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1050.), px(800.)), cx);
         let result = cx.open_window(
@@ -48,7 +55,7 @@ fn main() -> ExitCode {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |window, cx| reader::Reader::new(path, window, cx),
+            |window, cx| reader::Reader::new(path, settings, no_history, window, cx),
         );
         match result {
             Ok(handle) => {

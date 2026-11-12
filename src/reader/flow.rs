@@ -92,6 +92,11 @@ impl Reader {
         cx.notify();
     }
     pub(super) fn toggle_flow(&mut self, cx: &mut Context<Self>) {
+        if self.word.document.is_some() {
+            self.message = "DOCX uses continuous reflow".into();
+            cx.notify();
+            return;
+        }
         self.flow.enabled = !self.flow.enabled;
         if self.flow.enabled {
             self.flow.list.reset(self.pages as usize);
@@ -185,7 +190,7 @@ impl Reader {
             .w(px(width))
             .h(px(height))
             .flex_shrink_0()
-            .bg(rgb(0x262b28))
+            .bg(self.color(0x262b28))
             .when_some(image, |page, image| page.child(img(image).size_full()))
             .child(bounds_layer);
         if self

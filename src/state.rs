@@ -44,12 +44,25 @@ enum Command {
 pub struct Worker(flume::Sender<Command>);
 
 impl Worker {
-    pub fn new() -> (Self, flume::Receiver<Event>) {
+    pub fn new(enabled: bool) -> (Self, flume::Receiver<Event>) {
         let (send, requests) = flume::unbounded();
         let (events, receive) = flume::unbounded();
         std::thread::Builder::new()
             .name("tv-state".into())
             .spawn(move || {
+                if !enabled {
+                    let _ = events.send(Event::Ready(Ok(Vec::new())));
+                    while let Ok(command) = requests.recv() {
+                        match command {
+                            Command::Flush(reply) => {
+                                let _ = reply.send(Ok(()));
+                            }
+                            Command::Stop => break,
+                            _ => {}
+                        }
+                    }
+                    return;
+                }
                 let mut store = paths().and_then(|(db, cache)| Store::open(&db, cache));
                 let loaded = match &store {
                     Ok(store) => store.load(),
