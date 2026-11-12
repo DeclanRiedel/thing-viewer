@@ -9,6 +9,13 @@ page rendering, navigation, rotation, page-color inversion, persistent recents,
 and automatic resume work. PDF search/selection and DOCX rendering remain planned.
 Format checkboxes stay unchecked until their full criteria pass.
 
+PDF text tools: `/` or Ctrl+F searches the document; `n`/`N` cycles highlighted
+matches. Drag to select text and press `y` or Ctrl+C to copy. `o` / `:outline`
+opens document contents; links navigate locally or open HTTP(S)/mailto targets.
+Alt+Left/Right (`:back` / `:forward`) returns through internal navigation.
+Search yields to page rendering and stops at 10,000 results. Image-only scans
+have no searchable text; OCR is not included. Text selection is within one page.
+
 Read [the design](docs/design.md) for startup behavior, shortcuts, storage,
 rendering, GPUI versus Rune, and implementation milestones.
 

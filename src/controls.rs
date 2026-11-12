@@ -55,12 +55,19 @@ pub enum Command {
     Rotate(bool),
     Page(u32),
     Fit(Fit),
+    Search(String),
+    Outline,
+    Back,
+    Forward,
 }
 
 pub fn parse(input: &str) -> Result<Command, String> {
     let input = input.trim().trim_start_matches(':');
     let (verb, argument) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
     let argument = argument.trim();
+    if verb == "search" {
+        return Ok(Command::Search(argument.into()));
+    }
     if matches!(verb, "open" | "o") {
         if argument.is_empty() {
             return Ok(Command::Open(None));
@@ -86,6 +93,9 @@ pub fn parse(input: &str) -> Result<Command, String> {
     match verb {
         "recent" => Ok(Command::Recent),
         "help" => Ok(Command::Help),
+        "outline" => Ok(Command::Outline),
+        "back" => Ok(Command::Back),
+        "forward" => Ok(Command::Forward),
         "q" | "quit" => Ok(Command::Quit),
         "darkmode-toggle" => Ok(Command::Dark),
         "rotate" => Ok(Command::Rotate(true)),
@@ -109,6 +119,10 @@ pub const COMMANDS: &[&str] = &[
     "fit-page",
     "help",
     "quit",
+    "search",
+    "outline",
+    "back",
+    "forward",
 ];
 
 #[cfg(test)]

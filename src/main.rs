@@ -6,6 +6,7 @@ mod pdf;
 mod reader;
 mod render_queue;
 mod state;
+mod text;
 
 use gpui::{App, Application, Bounds, WindowBounds, WindowOptions, px, size};
 use std::{path::PathBuf, process::ExitCode};

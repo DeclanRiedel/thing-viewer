@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
+mod tools;
 
 const BG: u32 = 0x171b1a;
 const TEXT: u32 = 0xdce4de;
@@ -21,12 +22,14 @@ pub(crate) enum Entry {
     Command,
     Open,
     Recent,
+    Search,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Overlay {
     Open,
     Recent,
     Help,
+    Outline,
 }
 
 #[derive(Clone)]
@@ -96,12 +99,27 @@ pub struct Reader {
     window_title: Option<PathBuf>,
     completions: Option<Completions>,
     completion_generation: u64,
+    tools: tools::Tools,
 }
 
 impl Reader {
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let entity = cx.new(|cx| {
             let (worker, responses) = pdf::Worker::new();
+            let searches = worker.searches.clone();
+            cx.spawn(async move |weak, cx| {
+                while let Ok(event) = searches.recv_async().await {
+                    if weak
+                        .update(cx, |reader: &mut Self, cx| {
+                            reader.search_received(event, cx)
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
             let (state, events) = state::Worker::new();
             cx.spawn(async move |weak, cx| {
                 while let Ok(event) = events.recv_async().await {
@@ -161,6 +179,7 @@ impl Reader {
                 window_title: None,
                 completions: None,
                 completion_generation: 0,
+                tools: tools::Tools::default(),
             }
         });
         entity.update(cx, |reader, _| {
@@ -374,6 +393,26 @@ impl Reader {
                             || session.view.rotation != request.view.rotation
                     });
                     let disk_cover = if switching { page.cover.clone() } else { None };
+                    if switching {
+                        self.tools.hits.clear();
+                        self.tools.query.clear();
+                        self.tools.back.clear();
+                        self.tools.forward.clear();
+                        self.tools.token = self.worker.search(request.path.clone(), String::new());
+                        self.tools.outline.clear();
+                        self.tools.ratios.clear();
+                    }
+                    if switching || changing_page {
+                        self.tools.selection = None;
+                    }
+                    self.tools.text = page.text;
+                    self.tools.links = page.links;
+                    if let Some(outline) = page.outline {
+                        self.tools.outline = outline;
+                    }
+                    if let Some(ratios) = page.ratios {
+                        self.tools.ratios = ratios;
+                    }
                     let cover = self
                         .active
                         .iter()
@@ -483,6 +522,7 @@ impl Reader {
             Entry::Command => None,
             Entry::Open => Some(Overlay::Open),
             Entry::Recent => Some(Overlay::Recent),
+            Entry::Search => None,
         };
         self.editor.set(String::new());
         self.selected = 0;
@@ -553,6 +593,11 @@ impl Reader {
         self.clear_completions();
         let text = self.editor.text.clone();
         match self.entry {
+            Some(Entry::Search) => {
+                self.entry = None;
+                self.search(text, cx);
+                return;
+            }
             Some(Entry::Recent) => {
                 if let Some(session) = self.matches().get(self.selected) {
                     self.open_path(session.path.clone(), cx);
@@ -597,6 +642,15 @@ impl Reader {
                 cx,
             ),
             Ok(Command::Fit(fit)) => self.change_view(|view, _| view.fit = fit, cx),
+            Ok(Command::Search(query)) => self.search(query, cx),
+            Ok(Command::Outline) => {
+                self.entry = None;
+                self.overlay = Some(Overlay::Outline);
+                self.selected = 0;
+                cx.notify();
+            }
+            Ok(Command::Back) => self.navigate(false, cx),
+            Ok(Command::Forward) => self.navigate(true, cx),
             Err(error) => {
                 self.message = error;
                 cx.notify();
@@ -839,6 +893,33 @@ impl Reader {
             return;
         }
         if self.overlay.is_some() {
+            if self.overlay == Some(Overlay::Outline) {
+                let count = self.tools.outline.len();
+                match key.as_str() {
+                    "j" | "down" => {
+                        self.selected = (self.selected + 1).min(count.saturating_sub(1))
+                    }
+                    "k" | "up" => self.selected = self.selected.saturating_sub(1),
+                    "enter" => {
+                        if let Some(heading) = self.tools.outline.get(self.selected) {
+                            self.go_to(heading.page, cx)
+                        }
+                    }
+                    _ => return,
+                }
+                cx.notify();
+                window.prevent_default();
+            }
+            return;
+        }
+        if (modifiers.control && key == "c") || (!modifiers.control && key == "y") {
+            self.copy_selection(cx);
+            window.prevent_default();
+            return;
+        }
+        if modifiers.alt && (key == "left" || key == "right") {
+            self.navigate(key == "right", cx);
+            window.prevent_default();
             return;
         }
         if modifiers.control {
@@ -851,7 +932,7 @@ impl Reader {
                         self.open_path(session.path.clone(), cx);
                     }
                 }
-                "f" => self.change_view(|view, pages| view.turn(1, pages), cx),
+                "f" => self.begin(Entry::Search, cx),
                 "b" => self.change_view(|view, pages| view.turn(-1, pages), cx),
                 _ => return,
             }
@@ -859,6 +940,13 @@ impl Reader {
             let shifted = modifiers.shift;
             match key.as_str() {
                 ":" => self.begin(Entry::Command, cx),
+                "/" => self.begin(Entry::Search, cx),
+                "n" | "N" => self.next_match(shifted, cx),
+                "o" => {
+                    self.overlay = Some(Overlay::Outline);
+                    self.selected = 0;
+                    cx.notify();
+                }
                 ";" if shifted => self.begin(Entry::Command, cx),
                 "h" | "left" | "H" => self.pan(
                     if shifted {
@@ -926,11 +1014,22 @@ impl Reader {
             .line_height(px(BUFFER_HEIGHT))
             .font_family("monospace")
             .text_color(rgb(TEXT));
-        if self.entry == Some(Entry::Command) {
+        if matches!(self.entry, Some(Entry::Command | Entry::Search)) {
             return base
                 .text_size(px(12.))
-                .child(":")
-                .child(self.input_field("command", cx))
+                .child(if self.entry == Some(Entry::Search) {
+                    "/"
+                } else {
+                    ":"
+                })
+                .child(self.input_field(
+                    if self.entry == Some(Entry::Search) {
+                        "search"
+                    } else {
+                        "command"
+                    },
+                    cx,
+                ))
                 .into_any_element();
         }
         let name = self
@@ -1093,6 +1192,7 @@ impl Reader {
         let title = match self.overlay {
             Some(Overlay::Recent) => "Recent",
             Some(Overlay::Open) => "Open document",
+            Some(Overlay::Outline) => "Contents",
             _ => "Reader commands",
         };
         let mut panel = div()
@@ -1133,6 +1233,26 @@ impl Reader {
                     ),
             );
         match self.overlay {
+            Some(Overlay::Outline) => {
+                if self.tools.outline.is_empty() {
+                    panel = panel.child("No document outline");
+                }
+                for (i, heading) in self.tools.outline.iter().enumerate() {
+                    let page = heading.page;
+                    panel = panel.child(
+                        div()
+                            .id(("heading", i))
+                            .px_2()
+                            .py_1()
+                            .pl(px(8. + heading.depth as f32 * 12.))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .when(i == self.selected, |row| row.bg(rgb(0x344339)))
+                            .child(format!("{}  ·  {}", heading.title, page + 1))
+                            .on_click(cx.listener(move |reader, _, _, cx| reader.go_to(page, cx))),
+                    );
+                }
+            }
             Some(Overlay::Recent) => {
                 let matches = self.matches();
                 if matches.is_empty() {
@@ -1263,6 +1383,10 @@ impl Reader {
             }
             _ => {
                 for (keys, action) in [
+                    ("/   ctrl-f", "Search document; n/N next/previous"),
+                    ("drag · y / ctrl-c", "Select and copy PDF text"),
+                    ("o   :outline", "Document contents"),
+                    ("alt-left / right", "Back / forward after links"),
                     ("h j k l", "Pan left / down / up / right"),
                     ("H / L", "Pan a viewport left / right"),
                     ("J / K", "Next / previous page"),
@@ -1347,6 +1471,17 @@ impl Render for Reader {
         );
         let ratio = self.image_size.1 as f32 / self.image_size.0.max(1) as f32;
         let width = self.display_width();
+        if self.renders.pending().is_none()
+            && let Some(area) = self.tools.reveal.take()
+        {
+            let area = area
+                .rotated(self.active.as_ref().map(|s| s.view.rotation).unwrap_or(0))
+                .0;
+            self.scroll.set_offset(point(
+                px(-area[0] * width),
+                px(-(area[1] * width * ratio - 40.).max(0.)),
+            ));
+        }
         let raster = (width * window.scale_factor()).round().clamp(64., 4096.) as i32;
         if raster != self.raster_width {
             self.raster_width = raster;
@@ -1388,10 +1523,16 @@ impl Render for Reader {
                     .flex()
                     .justify_center()
                     .child(
-                        img(image.clone())
+                        div()
+                            .relative()
                             .w(px(width))
                             .h(px(width * ratio))
-                            .flex_shrink_0(),
+                            .flex_shrink_0()
+                            .child(img(image.clone()).size_full())
+                            .child(self.page_layer(cx))
+                            .on_mouse_down(MouseButton::Left, cx.listener(Self::document_down))
+                            .on_mouse_move(cx.listener(Self::document_move))
+                            .on_mouse_up(MouseButton::Left, cx.listener(Self::document_up)),
                     ),
             );
         } else {

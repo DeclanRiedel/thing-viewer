@@ -1,10 +1,14 @@
 //! One engine thread and a latest-request mailbox; no PDF handles enter the UI.
 
-use crate::controls::View;
+use crate::{
+    controls::View,
+    text::{Area, Glyph, Heading, Hit, Link, PageText, Target},
+};
 use anyhow::{Context, Result};
 use pdfium_render::prelude::*;
 use std::{
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     sync::{Arc, Condvar, Mutex},
 };
 
@@ -22,6 +26,10 @@ pub struct Page {
     pub height: u32,
     pub pixels: Vec<u8>,
     pub cover: Option<image::RgbaImage>,
+    pub text: PageText,
+    pub links: Vec<Link>,
+    pub outline: Option<Vec<Heading>>,
+    pub ratios: Option<Vec<f32>>,
 }
 
 pub struct Response {
@@ -32,11 +40,27 @@ pub struct Response {
 #[derive(Default)]
 struct Mailbox {
     next: Option<Request>,
+    search: Option<SearchJob>,
     stopped: bool,
 }
 
 pub struct Worker {
     mailbox: Arc<(Mutex<Mailbox>, Condvar)>,
+    token: Arc<AtomicU64>,
+    pub searches: flume::Receiver<SearchResult>,
+}
+
+struct SearchJob {
+    path: PathBuf,
+    query: String,
+    token: u64,
+    page: u32,
+    hits: Vec<Hit>,
+}
+pub struct SearchResult {
+    pub path: PathBuf,
+    pub token: u64,
+    pub result: Result<Vec<Hit>>,
 }
 
 impl Worker {
@@ -44,26 +68,83 @@ impl Worker {
         let mailbox = Arc::new((Mutex::new(Mailbox::default()), Condvar::new()));
         let (send, receive) = flume::bounded(2);
         let shared = mailbox.clone();
+        let token = Arc::new(AtomicU64::new(0));
+        let search_token = token.clone();
+        let (search_send, searches) = flume::unbounded();
         std::thread::Builder::new()
             .name("tv-pdf".into())
             .spawn(move || {
                 // An empty reader does not need PDFium or its native allocations.
                 let engine = std::cell::OnceCell::new();
-                let mut document = None;
+                let mut document: Option<PdfDocument<'_>> = None;
                 let mut loaded_path = PathBuf::new();
                 let mut needs_cover = false;
                 loop {
                     let (lock, changed) = &*shared;
                     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    while state.next.is_none() && !state.stopped {
+                    while state.next.is_none() && state.search.is_none() && !state.stopped {
                         state = changed.wait(state).unwrap_or_else(|e| e.into_inner());
                     }
                     if state.stopped {
                         break;
                     }
-                    let Some(request) = state.next.take() else {
+                    let request = state.next.take();
+                    if request.is_none()
+                        && let Some(mut job) = state.search.take()
+                    {
+                        drop(state);
+                        if job.token != search_token.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let result = (|| -> Result<bool> {
+                            let doc = document.as_ref().context("No PDF loaded")?;
+                            anyhow::ensure!(loaded_path == job.path, "Document changed");
+                            let page = doc.pages().get(job.page as i32)?;
+                            let text = page.text()?;
+                            let search = text.search(&job.query, &PdfSearchOptions::new())?;
+                            for segments in search.iter(PdfSearchDirection::SearchForward) {
+                                let areas = segments
+                                    .iter()
+                                    .map(|s| {
+                                        normalize(
+                                            s.bounds(),
+                                            page.width().value,
+                                            page.height().value,
+                                        )
+                                    })
+                                    .collect();
+                                job.hits.push(Hit {
+                                    page: job.page,
+                                    areas,
+                                });
+                                if job.hits.len() >= 10_000 {
+                                    break;
+                                }
+                            }
+                            job.page += 1;
+                            Ok(job.page >= doc.pages().len() as u32 || job.hits.len() >= 10_000)
+                        })();
+                        match result {
+                            Ok(false) => {
+                                if job.token == search_token.load(Ordering::Relaxed) {
+                                    let (lock, _) = &*shared;
+                                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                    if state.search.is_none() {
+                                        state.search = Some(job);
+                                    }
+                                }
+                            }
+                            done => {
+                                let _ = search_send.send(SearchResult {
+                                    path: job.path,
+                                    token: job.token,
+                                    result: done.map(|_| job.hits),
+                                });
+                            }
+                        }
                         continue;
-                    };
+                    }
+                    let Some(request) = request else { continue };
                     drop(state);
                     let result = (|| -> Result<Page> {
                         let engine = engine
@@ -86,6 +167,35 @@ impl Worker {
                             // Covers stay upright and retain source colors, independently
                             // of the reader's current page, rotation, and dark mode.
                             page.cover = render_image(doc, View::default(), 180, 180).ok();
+                            page.outline = Some(
+                                doc.bookmarks()
+                                    .iter()
+                                    .take(10_000)
+                                    .filter_map(|b| {
+                                        let page = b.destination()?.page_index().ok()? as u32;
+                                        let mut depth = 0;
+                                        let mut parent = b.parent();
+                                        while let Some(p) = parent {
+                                            depth += 1;
+                                            if depth >= 32 {
+                                                break;
+                                            }
+                                            parent = p.parent();
+                                        }
+                                        Some(Heading {
+                                            title: b.title().unwrap_or_default(),
+                                            page,
+                                            depth,
+                                        })
+                                    })
+                                    .collect(),
+                            );
+                            page.ratios = Some(
+                                doc.pages()
+                                    .iter()
+                                    .map(|p| p.height().value / p.width().value.max(1.))
+                                    .collect(),
+                            );
                             needs_cover = false;
                         }
                         Ok(page)
@@ -96,13 +206,35 @@ impl Worker {
                 }
             })
             .expect("could not start document worker");
-        (Self { mailbox }, receive)
+        (
+            Self {
+                mailbox,
+                token,
+                searches,
+            },
+            receive,
+        )
     }
 
     pub fn submit(&self, request: Request) {
         let (lock, changed) = &*self.mailbox;
         lock.lock().unwrap_or_else(|e| e.into_inner()).next = Some(request);
         changed.notify_one();
+    }
+
+    pub fn search(&self, path: PathBuf, query: String) -> u64 {
+        let token = self.token.fetch_add(1, Ordering::Relaxed) + 1;
+        let (lock, changed) = &*self.mailbox;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).search =
+            (!query.is_empty()).then_some(SearchJob {
+                path,
+                query,
+                token,
+                page: 0,
+                hits: Vec::new(),
+            });
+        changed.notify_one();
+        token
     }
 }
 
@@ -127,13 +259,64 @@ fn raster(document: &PdfDocument<'_>, request: &Request) -> Result<Page> {
     let pages = document.pages().len() as u32;
     anyhow::ensure!(pages > 0, "Document has no pages");
     let image = render_image(document, request.view, request.width.clamp(64, 4096), 4096)?;
+    let page = document
+        .pages()
+        .get(request.view.page.min(pages - 1) as i32)?;
+    let (width, height) = (page.width().value, page.height().value);
+    let text = page
+        .text()
+        .map(|text| PageText {
+            glyphs: text
+                .chars()
+                .iter()
+                .take(200_000)
+                .filter_map(|c| {
+                    Some(Glyph {
+                        text: c.unicode_string()?,
+                        area: c
+                            .loose_bounds()
+                            .map(|r| normalize(r, width, height))
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect(),
+        })
+        .unwrap_or_default();
+    let links = page
+        .links()
+        .iter()
+        .filter_map(|link| {
+            let target = link
+                .destination()
+                .and_then(|d| d.page_index().ok())
+                .map(|p| Target::Page(p as u32))
+                .or_else(|| link.action()?.as_uri_action()?.uri().ok().map(Target::Uri))?;
+            Some(Link {
+                area: normalize(link.rect().ok()?, width, height),
+                target,
+            })
+        })
+        .collect();
     Ok(Page {
         pages,
         width: image.width(),
         height: image.height(),
         pixels: image.into_raw(),
         cover: None,
+        text,
+        links,
+        outline: None,
+        ratios: None,
     })
+}
+
+fn normalize(rect: PdfRect, width: f32, height: f32) -> Area {
+    Area([
+        rect.left().value / width,
+        1. - rect.top().value / height,
+        rect.width().value / width,
+        rect.height().value / height,
+    ])
 }
 
 fn render_image(
@@ -185,6 +368,7 @@ mod tests {
     fn real_pdf_rotation_darkmode_cover_and_failure() -> Result<()> {
         let engine = bind()?;
         let mut document = engine.create_new_pdf()?;
+        let font = document.fonts_mut().helvetica();
         {
             let mut page = document
                 .pages_mut()
@@ -201,6 +385,13 @@ mod tests {
                 None,
                 Some(PdfColor::new(17, 34, 51, 255)),
             )?;
+            page.objects_mut().create_text_object(
+                PdfPoints::new(50.),
+                PdfPoints::new(700.),
+                "Needle needle",
+                font,
+                PdfPoints::new(24.),
+            )?;
         }
         document
             .pages_mut()
@@ -212,6 +403,25 @@ mod tests {
             width: 256,
         };
         let normal = raster(&document, &request)?;
+        assert!(
+            normal
+                .text
+                .glyphs
+                .iter()
+                .map(|g| g.text.as_str())
+                .collect::<String>()
+                .contains("Needle needle")
+        );
+        {
+            let page = document.pages().get(0)?;
+            let text = page.text()?;
+            assert_eq!(
+                text.search("needle", &PdfSearchOptions::new())?
+                    .iter(PdfSearchDirection::SearchForward)
+                    .count(),
+                2
+            );
+        }
         let center = ((normal.height / 2 * normal.width + normal.width / 2) * 4) as usize;
         assert_eq!(
             &normal.pixels[center..center + 4],
