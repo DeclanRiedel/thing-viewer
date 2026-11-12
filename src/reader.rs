@@ -10,6 +10,7 @@ use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
 mod flow;
 mod tools;
+mod word;
 
 const BG: u32 = 0x171b1a;
 const TEXT: u32 = 0xdce4de;
@@ -102,6 +103,7 @@ pub struct Reader {
     completion_generation: u64,
     tools: tools::Tools,
     flow: flow::Flow,
+    word: word::Word,
 }
 
 impl Reader {
@@ -183,6 +185,7 @@ impl Reader {
                 completion_generation: 0,
                 tools: tools::Tools::default(),
                 flow: flow::Flow::default(),
+                word: word::Word::default(),
             }
         });
         entity.update(cx, |reader, _| {
@@ -244,7 +247,9 @@ impl Reader {
 
     fn save_position(&mut self) {
         if let Some(session) = &self.active {
-            let record = session.reading(if self.flow.enabled {
+            let record = session.reading(if self.word.document.is_some() {
+                point(px(0.), -self.word.list.logical_scroll_top().offset_in_item)
+            } else if self.flow.enabled {
                 self.flow_position()
             } else {
                 self.scroll.offset()
@@ -330,12 +335,18 @@ impl Reader {
                 return;
             }
         };
+        if path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
+        {
+            self.open_word(path, cx);
+            return;
+        }
         if !path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
         {
-            self.message =
-                "PDF rendering is available. DOCX and other formats are still planned.".into();
+            self.message = "Supported documents: PDF and DOCX".into();
             cx.notify();
             return;
         }
@@ -360,6 +371,7 @@ impl Reader {
             .unwrap_or_default();
         self.entry = None;
         self.overlay = None;
+        self.word.generation += 1;
         self.submit(path, view, cx);
     }
 
@@ -394,6 +406,17 @@ impl Reader {
                     self.message = format!("{error:#}");
                 }
                 Ok(page) => {
+                    if let Some(document) = self.word.document.take() {
+                        self.scroll.set_offset(point(
+                            px(0.),
+                            -self.word.list.logical_scroll_top().offset_in_item,
+                        ));
+                        for block in &document.blocks {
+                            if let crate::docx::Block::Image(image) = block {
+                                self.retired_images.push(image.clone());
+                            }
+                        }
+                    }
                     let request = response.request;
                     let switching = self
                         .active
@@ -470,15 +493,14 @@ impl Reader {
                     }
                     self.pages = page.pages;
                     self.image_size = (page.width, page.height);
-                    if let Some(image) = self.image.take() {
-                        if !self
+                    if let Some(image) = self.image.take()
+                        && !self
                             .flow
                             .cache
                             .iter()
                             .any(|e| Arc::ptr_eq(&e.image, &image))
-                        {
-                            self.retired_images.push(image);
-                        }
+                    {
+                        self.retired_images.push(image);
                     }
                     let buffer = image::RgbaImage::from_raw(page.width, page.height, page.pixels)
                         .expect("validated PDF raster dimensions");
@@ -543,6 +565,25 @@ impl Reader {
             .map(|request| request.view)
             .unwrap_or(active.view);
         update(&mut view, self.pages);
+        if self.word.document.is_some() {
+            if view.rotation != active.view.rotation {
+                self.message = "Rotation applies to PDF pages".into();
+                cx.notify();
+                return;
+            }
+            self.active.as_mut().unwrap().view = view;
+            self.word.list.scroll_to(ListOffset {
+                item_ix: view.page as usize,
+                offset_in_item: px(0.),
+            });
+            self.word.list.reset(self.pages as usize);
+            self.word.list.scroll_to(ListOffset {
+                item_ix: view.page as usize,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+            return;
+        }
         if self.flow.enabled {
             self.active.as_mut().unwrap().view = view;
             self.flow.list.scroll_to(ListOffset {
@@ -711,6 +752,11 @@ impl Reader {
     }
 
     fn pan(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        if self.word.document.is_some() {
+            self.word.list.scroll_by(px(-y));
+            cx.notify();
+            return;
+        }
         if self.flow.enabled {
             let mut offset = self.flow.list.logical_scroll_top();
             offset.offset_in_item -= px(y);
@@ -1134,7 +1180,12 @@ impl Reader {
             }
             if width >= 120. {
                 bar = bar.child(div().text_color(rgb(TEXT)).child(format!(
-                    "{}/{}",
+                    "{}{}/{}",
+                    if self.word.document.is_some() {
+                        "block "
+                    } else {
+                        ""
+                    },
                     session.view.page + 1,
                     self.pages
                 )));
@@ -1381,7 +1432,15 @@ impl Reader {
                                                 .items_center()
                                                 .justify_center()
                                                 .text_color(rgb(MUTED))
-                                                .child("PDF")
+                                                .child(
+                                                    if session.path.extension().is_some_and(|e| {
+                                                        e.eq_ignore_ascii_case("docx")
+                                                    }) {
+                                                        "DOCX"
+                                                    } else {
+                                                        "PDF"
+                                                    },
+                                                )
                                         })
                                         .child(Self::bookmark(session.view.page + 1)),
                                 )
@@ -1394,12 +1453,21 @@ impl Reader {
                                         .text_size(px(12.))
                                         .child(name),
                                 )
-                                .child(
-                                    div()
-                                        .text_color(rgb(MUTED))
-                                        .text_size(px(10.))
-                                        .child(format!("{} pages", session.pages)),
-                                )
+                                .child(div().text_color(rgb(MUTED)).text_size(px(10.)).child(
+                                    format!(
+                                            "{} {}",
+                                            session.pages,
+                                            if session
+                                                .path
+                                                .extension()
+                                                .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
+                                            {
+                                                "blocks"
+                                            } else {
+                                                "pages"
+                                            }
+                                        ),
+                                ))
                                 .on_click(cx.listener(move |reader, _, _, cx| {
                                     reader.open_path(path.clone(), cx)
                                 })),
@@ -1489,7 +1557,18 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_flow();
+        if self.word.document.is_some() {
+            if let Some(active) = &mut self.active {
+                active.view.page =
+                    self.word
+                        .list
+                        .logical_scroll_top()
+                        .item_ix
+                        .min(self.pages.saturating_sub(1) as usize) as u32;
+            }
+        } else {
+            self.sync_flow();
+        }
         if self.startup_ready
             && let Some(path) = self.initial_path.take()
         {
@@ -1542,7 +1621,7 @@ impl Render for Reader {
             ));
         }
         let raster = (width * window.scale_factor()).round().clamp(64., 4096.) as i32;
-        if self.flow.enabled && self.flow.width != raster {
+        if self.word.document.is_none() && self.flow.enabled && self.flow.width != raster {
             self.clear_flow();
             self.flow.width = raster;
             self.flow.list.reset(self.pages as usize);
@@ -1553,7 +1632,7 @@ impl Render for Reader {
                 });
             }
         }
-        if !self.flow.enabled && raster != self.raster_width {
+        if self.word.document.is_none() && !self.flow.enabled && raster != self.raster_width {
             self.raster_width = raster;
             let target = self
                 .renders
@@ -1585,7 +1664,16 @@ impl Render for Reader {
             .track_scroll(&self.scroll)
             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
             .bg(rgb(BG));
-        if self.flow.enabled && self.active.is_some() {
+        if self.word.document.is_some() {
+            document = div()
+                .id("document")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .bg(rgb(BG))
+                .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                .child(self.word_view(cx));
+        } else if self.flow.enabled && self.active.is_some() {
             document = div()
                 .id("document")
                 .flex_1()

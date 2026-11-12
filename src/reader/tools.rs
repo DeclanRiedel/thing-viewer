@@ -22,6 +22,29 @@ pub(super) struct Tools {
 
 impl Reader {
     pub(super) fn search(&mut self, query: String, cx: &mut Context<Self>) {
+        if let Some(document) = &self.word.document {
+            self.tools.query = query.clone();
+            self.tools.hits = document
+                .blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| {
+                    !query.is_empty() && b.text().to_lowercase().contains(&query.to_lowercase())
+                })
+                .map(|(page, _)| Hit {
+                    page: page as u32,
+                    areas: Vec::new(),
+                })
+                .collect();
+            if self.tools.hits.is_empty() {
+                self.message = "No matches".into();
+            } else {
+                self.tools.current = self.tools.hits.len() - 1;
+                self.next_match(false, cx);
+            }
+            cx.notify();
+            return;
+        }
         let Some(active) = &self.active else { return };
         self.tools.token = self.worker.search(active.path.clone(), query.clone());
         self.tools.query = query;
@@ -74,6 +97,14 @@ impl Reader {
         cx.notify();
     }
     pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(document) = &self.word.document
+            && let Some(block) = self.word.selected.and_then(|i| document.blocks.get(i))
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(block.text()));
+            self.message = "Copied text block".into();
+            cx.notify();
+            return;
+        }
         if let Some((a, b)) = self.tools.selection {
             let text = self.tools.text.selected(a, b);
             if !text.is_empty() {

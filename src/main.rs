@@ -1,5 +1,6 @@
 mod completion;
 mod controls;
+mod docx;
 mod editor;
 mod input;
 mod pdf;

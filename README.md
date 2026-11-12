@@ -21,6 +21,16 @@ continuous PDF list. Only visible pages and a small overdraw region render;
 the CPU raster cache is bounded to 32 MiB (one oversized raster may exceed it).
 The previous single-page mode remains available for the smallest memory footprint.
 
+DOCX now opens directly through `:open`, the file dialog, and path completion.
+It uses a virtualized, reflowed text view with headings, lists, basic tables,
+hyperlinks, and bounded embedded PNG/JPEG images. `o` opens its headings; `/`
+searches text blocks, `n`/`N` moves between matching blocks, and clicking a block
+then pressing `y`/Ctrl+C copies it. Reading positions use block anchors and offsets,
+not Word page numbers. Zoom scales the text. Layout is approximate: complex
+numbering, inline emphasis, equations, nested tables, tracked insertions/deletions,
+and floating image placement do not have Word's full layout semantics. Imports
+never fetch remote resources or extract ZIP files to disk.
+
 Read [the design](docs/design.md) for startup behavior, shortcuts, storage,
 rendering, GPUI versus Rune, and implementation milestones.
 
