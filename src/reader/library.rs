@@ -4,13 +4,18 @@ pub(super) struct Library {
     pub marks: Vec<state::Annotation>,
     pub relocating: Option<PathBuf>,
     pub editing: Option<i64>,
+    pub forgotten: Option<PathBuf>,
 }
 impl Reader {
     pub(super) fn history_changed(&mut self, records: Vec<state::Reading>, cx: &mut Context<Self>) {
-        if let Some(active) = &mut self.active
-            && let Some(record) = records.iter().find(|r| r.path == active.path)
-        {
-            active.pinned = record.pinned;
+        if let Some(active) = &mut self.active {
+            if let Some(record) = records.iter().find(|r| r.path == active.path) {
+                active.pinned = record.pinned;
+                self.library.forgotten = None;
+            } else {
+                active.pinned = false;
+                self.library.forgotten = Some(active.path.clone());
+            }
         }
         let mut old = std::mem::take(&mut self.recent);
         self.recent = records
@@ -40,6 +45,27 @@ impl Reader {
             self.open_path(path, cx);
         }
         cx.notify();
+    }
+    pub(super) fn remember_old(&mut self, old: Session) {
+        if self.library.forgotten.as_ref() == Some(&old.path) {
+            if let Some(cover) = old.cover {
+                self.retired_images.push(cover);
+            }
+        } else {
+            self.recent.insert(0, old);
+        }
+        self.library.forgotten = None;
+        self.recent.sort_by_key(|s| !s.pinned);
+    }
+    pub(super) fn trim_recent(&mut self) {
+        let limit = if self.active.is_some() { 99 } else { 100 };
+        if self.recent.len() > limit {
+            for session in self.recent.drain(limit..) {
+                if let Some(cover) = session.cover {
+                    self.retired_images.push(cover);
+                }
+            }
+        }
     }
     pub(super) fn manage_document(
         &mut self,

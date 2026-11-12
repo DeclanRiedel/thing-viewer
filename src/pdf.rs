@@ -43,6 +43,7 @@ struct Mailbox {
     next: Option<Request>,
     search: Option<SearchJob>,
     prefetch: VecDeque<Request>,
+    reload: Option<PathBuf>,
     stopped: bool,
 }
 
@@ -95,6 +96,12 @@ impl Worker {
                         break;
                     }
                     let request = state.next.take().or_else(|| state.prefetch.pop_front());
+                    let reload = request.as_ref().is_some_and(|r| {
+                        r.generation != 0 && state.reload.as_ref() == Some(&r.path)
+                    });
+                    if reload {
+                        state.reload = None;
+                    }
                     if request.is_none()
                         && let Some(mut job) = state.search.take()
                     {
@@ -153,7 +160,7 @@ impl Worker {
                             .get_or_init(bind)
                             .as_ref()
                             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-                        if document.is_none() || loaded_path != request.path {
+                        if document.is_none() || loaded_path != request.path || reload {
                             let next = engine
                                 .load_pdf_from_file(&request.path, None)
                                 .with_context(|| {
@@ -233,6 +240,10 @@ impl Worker {
         let (lock, changed) = &*self.mailbox;
         lock.lock().unwrap_or_else(|e| e.into_inner()).next = Some(request);
         changed.notify_one();
+    }
+    pub fn request_reload(&self, path: PathBuf) {
+        let (lock, _) = &*self.mailbox;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).reload = Some(path);
     }
 
     pub fn search(&self, path: PathBuf, query: String) -> u64 {

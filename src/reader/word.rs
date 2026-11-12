@@ -64,7 +64,7 @@ impl Reader {
             } else {
                 self.scroll.offset()
             };
-            self.recent.insert(0, old);
+            self.remember_old(old);
         }
         let stored = self.recent.iter().find(|s| s.path == path).cloned();
         let view = stored
@@ -87,6 +87,7 @@ impl Reader {
         });
         self.tools = tools::Tools::default();
         self.library.marks.clear();
+        self.trim_recent();
         self.state.marks(
             self.active.as_ref().unwrap().path.clone(),
             state::MarkEdit::Load,

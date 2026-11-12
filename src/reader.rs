@@ -421,6 +421,7 @@ impl Reader {
         self.entry = None;
         self.overlay = None;
         self.word.generation += 1;
+        self.worker.request_reload(path.clone());
         self.tools.token = self.worker.search(path.clone(), String::new());
         self.submit(path, view, cx);
     }
@@ -537,7 +538,7 @@ impl Reader {
                         if let Some(mut old) = self.active.take() {
                             old.scroll = self.scroll.offset();
                             self.state.position(old.reading(old.scroll));
-                            self.recent.insert(0, old);
+                            self.remember_old(old);
                         }
                         if self.recent.len() > 100 {
                             for session in self.recent.drain(100..) {
@@ -565,6 +566,7 @@ impl Reader {
                         .expect("validated PDF raster dimensions");
                     self.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])));
                     self.active = Some(next);
+                    self.trim_recent();
                     if self.flow.enabled {
                         if switching {
                             self.flow.list.reset(self.pages as usize);
