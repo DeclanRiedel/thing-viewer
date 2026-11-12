@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
+mod flow;
 mod tools;
 
 const BG: u32 = 0x171b1a;
@@ -100,6 +101,7 @@ pub struct Reader {
     completions: Option<Completions>,
     completion_generation: u64,
     tools: tools::Tools,
+    flow: flow::Flow,
 }
 
 impl Reader {
@@ -180,6 +182,7 @@ impl Reader {
                 completions: None,
                 completion_generation: 0,
                 tools: tools::Tools::default(),
+                flow: flow::Flow::default(),
             }
         });
         entity.update(cx, |reader, _| {
@@ -241,7 +244,11 @@ impl Reader {
 
     fn save_position(&mut self) {
         if let Some(session) = &self.active {
-            let record = session.reading(self.scroll.offset());
+            let record = session.reading(if self.flow.enabled {
+                self.flow_position()
+            } else {
+                self.scroll.offset()
+            });
             if self.last_position.as_ref() != Some(&record) {
                 self.state.position(record.clone());
                 self.last_position = Some(record);
@@ -367,6 +374,10 @@ impl Reader {
     }
 
     fn received(&mut self, response: pdf::Response, cx: &mut Context<Self>) {
+        if response.request.generation == 0 {
+            self.prefetch_received(response, cx);
+            return;
+        }
         let Some(completed) = self
             .renders
             .complete(response.request.generation, response.result.is_ok())
@@ -394,6 +405,7 @@ impl Reader {
                     });
                     let disk_cover = if switching { page.cover.clone() } else { None };
                     if switching {
+                        self.clear_flow();
                         self.tools.hits.clear();
                         self.tools.query.clear();
                         self.tools.back.clear();
@@ -459,12 +471,41 @@ impl Reader {
                     self.pages = page.pages;
                     self.image_size = (page.width, page.height);
                     if let Some(image) = self.image.take() {
-                        self.retired_images.push(image);
+                        if !self
+                            .flow
+                            .cache
+                            .iter()
+                            .any(|e| Arc::ptr_eq(&e.image, &image))
+                        {
+                            self.retired_images.push(image);
+                        }
                     }
                     let buffer = image::RgbaImage::from_raw(page.width, page.height, page.pixels)
                         .expect("validated PDF raster dimensions");
                     self.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])));
                     self.active = Some(next);
+                    if self.flow.enabled {
+                        if switching {
+                            self.flow.list.reset(self.pages as usize);
+                            let active = self.active.as_ref().unwrap();
+                            self.flow.list.scroll_to(ListOffset {
+                                item_ix: active.view.page as usize,
+                                offset_in_item: -active.scroll.y,
+                            });
+                        }
+                        let active = self.active.as_ref().unwrap();
+                        self.cache_page(
+                            (
+                                active.view.page,
+                                active.view.rotation,
+                                active.view.dark,
+                                request.width,
+                            ),
+                            self.image.as_ref().unwrap().clone(),
+                            self.tools.text.clone(),
+                            self.tools.links.clone(),
+                        );
+                    }
                     if switching {
                         let record = self.active.as_ref().unwrap().reading(self.scroll.offset());
                         self.state.activate(record.clone(), disk_cover);
@@ -502,6 +543,15 @@ impl Reader {
             .map(|request| request.view)
             .unwrap_or(active.view);
         update(&mut view, self.pages);
+        if self.flow.enabled {
+            self.active.as_mut().unwrap().view = view;
+            self.flow.list.scroll_to(ListOffset {
+                item_ix: view.page as usize,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+            return;
+        }
         self.submit(active.path.clone(), view, cx);
     }
 
@@ -651,6 +701,7 @@ impl Reader {
             }
             Ok(Command::Back) => self.navigate(false, cx),
             Ok(Command::Forward) => self.navigate(true, cx),
+            Ok(Command::Continuous) => self.toggle_flow(cx),
             Err(error) => {
                 self.message = error;
                 cx.notify();
@@ -660,6 +711,13 @@ impl Reader {
     }
 
     fn pan(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        if self.flow.enabled {
+            let mut offset = self.flow.list.logical_scroll_top();
+            offset.offset_in_item -= px(y);
+            self.flow.list.scroll_to(offset);
+            cx.notify();
+            return;
+        }
         let offset = self.scroll.offset();
         self.scroll
             .set_offset(point(offset.x + px(x), offset.y + px(y)));
@@ -1431,6 +1489,7 @@ impl Reader {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_flow();
         if self.startup_ready
             && let Some(path) = self.initial_path.take()
         {
@@ -1483,7 +1542,18 @@ impl Render for Reader {
             ));
         }
         let raster = (width * window.scale_factor()).round().clamp(64., 4096.) as i32;
-        if raster != self.raster_width {
+        if self.flow.enabled && self.flow.width != raster {
+            self.clear_flow();
+            self.flow.width = raster;
+            self.flow.list.reset(self.pages as usize);
+            if let Some(active) = &self.active {
+                self.flow.list.scroll_to(ListOffset {
+                    item_ix: active.view.page as usize,
+                    offset_in_item: px(0.),
+                });
+            }
+        }
+        if !self.flow.enabled && raster != self.raster_width {
             self.raster_width = raster;
             let target = self
                 .renders
@@ -1515,7 +1585,16 @@ impl Render for Reader {
             .track_scroll(&self.scroll)
             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
             .bg(rgb(BG));
-        if let Some(image) = &self.image {
+        if self.flow.enabled && self.active.is_some() {
+            document = div()
+                .id("document")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .bg(rgb(BG))
+                .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                .child(self.flow_view(cx));
+        } else if let Some(image) = &self.image {
             document = document.child(
                 div()
                     .w(px(width.max(f32::from(self.viewport.width))))

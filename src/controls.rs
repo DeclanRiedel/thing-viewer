@@ -59,6 +59,7 @@ pub enum Command {
     Outline,
     Back,
     Forward,
+    Continuous,
 }
 
 pub fn parse(input: &str) -> Result<Command, String> {
@@ -96,6 +97,7 @@ pub fn parse(input: &str) -> Result<Command, String> {
         "outline" => Ok(Command::Outline),
         "back" => Ok(Command::Back),
         "forward" => Ok(Command::Forward),
+        "continuous-toggle" => Ok(Command::Continuous),
         "q" | "quit" => Ok(Command::Quit),
         "darkmode-toggle" => Ok(Command::Dark),
         "rotate" => Ok(Command::Rotate(true)),
@@ -123,6 +125,7 @@ pub const COMMANDS: &[&str] = &[
     "outline",
     "back",
     "forward",
+    "continuous-toggle",
 ];
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use crate::{
 use anyhow::{Context, Result};
 use pdfium_render::prelude::*;
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     sync::{Arc, Condvar, Mutex},
@@ -41,6 +42,7 @@ pub struct Response {
 struct Mailbox {
     next: Option<Request>,
     search: Option<SearchJob>,
+    prefetch: VecDeque<Request>,
     stopped: bool,
 }
 
@@ -82,13 +84,17 @@ impl Worker {
                 loop {
                     let (lock, changed) = &*shared;
                     let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    while state.next.is_none() && state.search.is_none() && !state.stopped {
+                    while state.next.is_none()
+                        && state.search.is_none()
+                        && state.prefetch.is_empty()
+                        && !state.stopped
+                    {
                         state = changed.wait(state).unwrap_or_else(|e| e.into_inner());
                     }
                     if state.stopped {
                         break;
                     }
-                    let request = state.next.take();
+                    let request = state.next.take().or_else(|| state.prefetch.pop_front());
                     if request.is_none()
                         && let Some(mut job) = state.search.take()
                     {
@@ -146,6 +152,9 @@ impl Worker {
                     }
                     let Some(request) = request else { continue };
                     drop(state);
+                    if request.generation == 0 && request.path != loaded_path {
+                        continue;
+                    }
                     let result = (|| -> Result<Page> {
                         let engine = engine
                             .get_or_init(bind)
@@ -235,6 +244,22 @@ impl Worker {
             });
         changed.notify_one();
         token
+    }
+
+    pub fn prefetch(&self, path: PathBuf, view: View, width: i32) -> bool {
+        let (lock, changed) = &*self.mailbox;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.prefetch.len() >= 16 {
+            return false;
+        }
+        state.prefetch.push_back(Request {
+            generation: 0,
+            path,
+            view,
+            width,
+        });
+        changed.notify_one();
+        true
     }
 }
 

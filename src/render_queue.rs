@@ -24,6 +24,13 @@ pub struct Completion {
 }
 
 impl RenderQueue {
+    pub fn invalidate(&mut self) {
+        self.displayed = None;
+    }
+    pub fn cancel(&mut self) {
+        self.pending = None;
+        self.displayed = None;
+    }
     pub fn pending(&self) -> Option<&Request> {
         self.pending.as_ref()
     }
