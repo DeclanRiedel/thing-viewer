@@ -1,7 +1,7 @@
-# Thing Viewer design
+# ThingViewer design
 
 Status: native GPUI/PDFium shell implemented; remaining architecture is a roadmap.
-Working name: Thing Viewer (`tv`). See the README for current implementation
+Project name: ThingViewer (`tv`). See the README for current implementation
 status and the UI contract for current key bindings.
 
 Build a Linux-first Rust reader with Zathura's quiet, keyboard-driven feel and

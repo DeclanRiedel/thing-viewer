@@ -1,4 +1,4 @@
-# Thing Viewer (tv)
+# ThingViewer (tv)
 
 A minimal Rust document reader inspired by [Zathura](https://github.com/pwmt/zathura).
 Open quickly, return to your place, and switch recent documents without leaving
@@ -78,6 +78,26 @@ The [earlier HTML sketch](docs/ui/index.html) remains a design reference; the Ru
 app is the working frontend.
 
 ## Run
+
+Install the `tv` command on your PATH:
+
+```sh
+nix profile install github:DeclanRiedel/thing-viewer
+```
+
+From a local checkout, use `nix profile install .` instead. Then open a document
+from any directory:
+
+```sh
+tv /path/to/document.pdf
+tv "/path/with spaces/document.docx"
+tv
+```
+
+With no path, `tv` resumes the last document. This launches the graphical reader
+from your terminal; a desktop session is required.
+
+To run directly from the checkout without installing:
 
 ```sh
 nix run

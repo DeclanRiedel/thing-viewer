@@ -1,5 +1,5 @@
 {
-  description = "Thing Viewer — a minimal Rust document reader";
+  description = "ThingViewer — a minimal Rust document reader";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
