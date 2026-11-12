@@ -313,5 +313,9 @@ Linux on x86_64 is the first runtime validation target; the flake also exposes
 aarch64-linux outputs. macOS and Windows stay future work. The current Rust
 binary launches the full-window reader with real PDF rasterization, commands,
 navigation, rotation, color inversion, persisted recents, and automatic resume.
-The remaining delivery sequence, including DOCX, search/selection, and performance
-budgets, is still work ahead.
+It also implements PDF search/selection, contents/links and back/forward history,
+optional virtualized continuous scrolling, local highlights/notes, text-first
+DOCX, recents management, private launches, and TOML settings. The README records
+the implemented subset and its limits. Password entry, full DOCX text selection,
+source-revision relocation of marks, export, and the broader performance/fixture
+budgets remain work ahead.

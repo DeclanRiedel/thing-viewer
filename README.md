@@ -30,6 +30,7 @@ not Word page numbers. Zoom scales the text. Layout is approximate: complex
 numbering, inline emphasis, equations, nested tables, tracked insertions/deletions,
 and floating image placement do not have Word's full layout semantics. Imports
 never fetch remote resources or extract ZIP files to disk.
+DOCX recents currently use a format placeholder rather than a generated cover.
 
 Settings live at `$XDG_CONFIG_HOME/thing-viewer/config.toml` (default
 `~/.config/thing-viewer/config.toml`). `:set theme light`, `:set fit page`,
@@ -198,6 +199,9 @@ expand coverage after that reading loop works.
 - [ ] **Word DOCX** (`.docx`) → native semantic blocks and reflow; paragraphs,
   headings, lists, basic tables, links, and inline images. Restore a block/text
   anchor. Approximate formatting is intentional; Word pagination is not a goal.
+  Implemented: reflow, headings, lists, basic tables, links, embedded PNG/JPEG,
+  block search/copy, and persistent block anchors. Inline emphasis, cross-block
+  selection, complex fields, floating layout, and the wider corpus remain open.
 
 ### Text and ebooks
 
@@ -278,6 +282,14 @@ text, and image components should make later formats cheaper without forcing
 reflowed text into a fixed-page model.
 
 ## Development
+
+Current validation includes 26 Rust tests for command/input behavior, normalized
+geometry, PDF raster/text handling, render cancellation, DOCX semantics, settings,
+history migration/recovery, and annotation/library persistence. Native Wayland
+smoke checks cover cross-page search, drag/copy, links/outline, continuous reading,
+DOCX reflow/search/images, note editing/deletion, key overrides, relocation,
+restart recovery, and private launches. Broader document-corpus validation remains
+open; the format checklist deliberately distinguishes partial support from that bar.
 
 The flake targets Linux on x86_64 and aarch64. It supplies Rust, Cargo, rustfmt,
 Clippy, rust-analyzer, nixfmt, and the native GPUI/PDFium dependencies. GPUI and
