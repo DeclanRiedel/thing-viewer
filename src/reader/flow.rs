@@ -52,6 +52,9 @@ impl Reader {
             return;
         }
         let bytes = image.as_bytes(0).map(|b| b.len()).unwrap_or(0);
+        let bytes = bytes
+            + text.glyphs.len() * std::mem::size_of::<crate::text::Glyph>()
+            + links.len() * std::mem::size_of::<crate::text::Link>();
         self.flow.cache.push_back(Cached {
             key,
             image,

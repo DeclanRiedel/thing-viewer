@@ -16,7 +16,7 @@ impl Area {
 }
 #[derive(Clone, Debug)]
 pub struct Glyph {
-    pub text: String,
+    pub text: char,
     pub area: Area,
 }
 #[derive(Clone, Debug, Default)]
@@ -45,7 +45,7 @@ impl PageText {
             .iter()
             .skip(a.min(b))
             .take(a.abs_diff(b) + 1)
-            .map(|g| g.text.as_str())
+            .map(|g| g.text)
             .collect::<String>()
             .replace("\r\n", "\n")
             .replace('\r', "\n")
@@ -84,10 +84,7 @@ mod tests {
         let p = PageText {
             glyphs: "aé\r\n日"
                 .chars()
-                .map(|c| Glyph {
-                    text: c.to_string(),
-                    area: a,
-                })
+                .map(|c| Glyph { text: c, area: a })
                 .collect(),
         };
         assert_eq!(p.selected(4, 1), "é\n日");

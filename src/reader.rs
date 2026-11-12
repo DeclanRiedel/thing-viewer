@@ -9,6 +9,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::{path::PathBuf, sync::Arc};
 mod flow;
+mod library;
 mod tools;
 mod word;
 
@@ -25,6 +26,7 @@ pub(crate) enum Entry {
     Open,
     Recent,
     Search,
+    Note,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Overlay {
@@ -32,6 +34,7 @@ pub(crate) enum Overlay {
     Recent,
     Help,
     Outline,
+    Notes,
 }
 
 #[derive(Clone)]
@@ -41,6 +44,7 @@ struct Session {
     scroll: Point<Pixels>,
     pages: u32,
     cover: Option<Arc<RenderImage>>,
+    pinned: bool,
 }
 
 impl Session {
@@ -50,6 +54,7 @@ impl Session {
             view: self.view,
             scroll: [f32::from(scroll.x), f32::from(scroll.y)],
             pages: self.pages,
+            pinned: self.pinned,
         }
     }
 
@@ -60,6 +65,7 @@ impl Session {
             scroll: point(px(record.scroll[0]), px(record.scroll[1])),
             pages: record.pages,
             cover: None,
+            pinned: record.pinned,
         }
     }
 }
@@ -106,6 +112,7 @@ pub struct Reader {
     word: word::Word,
     settings: crate::settings::Settings,
     no_history: bool,
+    library: library::Library,
 }
 
 impl Reader {
@@ -200,6 +207,7 @@ impl Reader {
                 word: word::Word::default(),
                 settings,
                 no_history,
+                library: library::Library::default(),
             }
         });
         entity.update(cx, |reader, _| {
@@ -225,17 +233,18 @@ impl Reader {
     fn state_event(&mut self, event: state::Event, cx: &mut Context<Self>) {
         match event {
             state::Event::Ready(result) => {
+                let mut resume = None;
                 let startup_error = match result {
-                    Ok(records) => {
+                    Ok((records, last)) => {
                         self.recent = records.into_iter().map(Session::restored).collect();
+                        resume = last;
                         None
                     }
                     Err(error) => Some(format!("History unavailable: {error:#}")),
                 };
                 let explicit = self.initial_path.take();
                 self.restoring = explicit.is_none() && !self.recent.is_empty();
-                self.initial_path =
-                    explicit.or_else(|| self.recent.first().map(|s| s.path.clone()));
+                self.initial_path = explicit.or(resume);
                 self.startup_ready = true;
                 if let Some(error) = startup_error {
                     self.message = error;
@@ -254,7 +263,24 @@ impl Reader {
                 }
                 self.trim_covers();
             }
-            state::Event::Failed(message) => self.message = message,
+            state::Event::Failed(message) => {
+                self.library.relocating = None;
+                self.message = message;
+            }
+            state::Event::History(records) => self.history_changed(records, cx),
+            state::Event::Marks(path, result) => {
+                if self.active.as_ref().is_some_and(|a| a.path == path) {
+                    match result {
+                        Ok(marks) => {
+                            self.library.marks = marks;
+                            self.selected = self
+                                .selected
+                                .min(self.library.marks.len().saturating_sub(1));
+                        }
+                        Err(error) => self.message = format!("Annotations unavailable: {error:#}"),
+                    }
+                }
+            }
         }
         cx.notify();
     }
@@ -272,6 +298,15 @@ impl Reader {
                 self.state.position(record.clone());
                 self.last_position = Some(record);
             }
+        }
+    }
+    fn current_scroll(&self) -> Point<Pixels> {
+        if self.word.document.is_some() {
+            point(px(0.), -self.word.list.logical_scroll_top().offset_in_item)
+        } else if self.flow.enabled {
+            self.flow_position()
+        } else {
+            self.scroll.offset()
         }
     }
 
@@ -386,6 +421,7 @@ impl Reader {
         self.entry = None;
         self.overlay = None;
         self.word.generation += 1;
+        self.tools.token = self.worker.search(path.clone(), String::new());
         self.submit(path, view, cx);
     }
 
@@ -442,6 +478,9 @@ impl Reader {
                     });
                     let disk_cover = if switching { page.cover.clone() } else { None };
                     if switching {
+                        self.library.marks.clear();
+                        self.state
+                            .marks(request.path.clone(), state::MarkEdit::Load);
                         self.clear_flow();
                         self.tools.hits.clear();
                         self.tools.query.clear();
@@ -479,6 +518,12 @@ impl Reader {
                         scroll: self.scroll.offset(),
                         pages: page.pages,
                         cover,
+                        pinned: self
+                            .active
+                            .iter()
+                            .chain(self.recent.iter())
+                            .find(|s| s.path == request.path)
+                            .is_some_and(|s| s.pinned),
                     };
                     next.view.page = next.view.page.min(page.pages.saturating_sub(1));
                     if switching {
@@ -628,6 +673,7 @@ impl Reader {
             Entry::Open => Some(Overlay::Open),
             Entry::Recent => Some(Overlay::Recent),
             Entry::Search => None,
+            Entry::Note => None,
         };
         self.editor.set(String::new());
         self.selected = 0;
@@ -675,7 +721,7 @@ impl Reader {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open PDF".into()),
+            prompt: Some("Open PDF or DOCX".into()),
         });
         cx.spawn(async move |weak, cx| match receiver.await {
             Ok(Ok(Some(paths))) => {
@@ -698,6 +744,17 @@ impl Reader {
         self.clear_completions();
         let text = self.editor.text.clone();
         match self.entry {
+            Some(Entry::Note) => {
+                self.entry = None;
+                if let Some(id) = self.library.editing.take()
+                    && let Some(active) = &self.active
+                {
+                    self.state
+                        .marks(active.path.clone(), state::MarkEdit::Note(id, text));
+                }
+                cx.notify();
+                return;
+            }
             Some(Entry::Search) => {
                 self.entry = None;
                 self.search(text, cx);
@@ -762,6 +819,21 @@ impl Reader {
             Ok(Command::Forward) => self.navigate(true, cx),
             Ok(Command::Continuous) => self.toggle_flow(cx),
             Ok(Command::Next(delta)) => self.change_view(|v, p| v.turn(delta, p), cx),
+            Ok(Command::Pin(path)) => self.manage_document(path, true, cx),
+            Ok(Command::Forget(path)) => self.manage_document(path, false, cx),
+            Ok(Command::ClearHistory) => self.state.manage(state::Mutation::Clear),
+            Ok(Command::Relocate(old, new)) => {
+                match (std::path::absolute(old), std::path::absolute(new)) {
+                    (Ok(old), Ok(new)) => {
+                        self.library.relocating = Some(new.clone());
+                        self.state.manage(state::Mutation::Relocate(old, new));
+                    }
+                    _ => self.message = "Cannot resolve replacement path".into(),
+                }
+            }
+            Ok(Command::Highlight) => self.add_note(String::new(), cx),
+            Ok(Command::Note(note)) => self.add_note(note, cx),
+            Ok(Command::Notes) => self.open_notes(cx),
             Ok(Command::Set(key, value)) => {
                 let mut settings = self.settings.clone();
                 match settings.set(&key, &value) {
@@ -769,7 +841,9 @@ impl Reader {
                     Ok(()) => {
                         self.flow.budget = settings.cache_mb as usize * 1024 * 1024;
                         self.clear_flow();
-                        if self.flow.enabled != settings.continuous && self.word.document.is_none()
+                        if key == "continuous"
+                            && self.flow.enabled != settings.continuous
+                            && self.word.document.is_none()
                         {
                             self.toggle_flow(cx);
                         }
@@ -811,6 +885,23 @@ impl Reader {
         if self.flow.enabled {
             let mut offset = self.flow.list.logical_scroll_top();
             offset.offset_in_item -= px(y);
+            let view = self.active.as_ref().map(|a| a.view).unwrap_or_default();
+            let width = self.display_width();
+            let height = |index: usize| {
+                let r = self.tools.ratios.get(index).copied().unwrap_or(1.414);
+                px(width * if view.rotation % 2 == 1 { 1. / r } else { r } + 12.)
+            };
+            while offset.item_ix + 1 < self.pages as usize
+                && offset.offset_in_item >= height(offset.item_ix)
+            {
+                offset.offset_in_item -= height(offset.item_ix);
+                offset.item_ix += 1;
+            }
+            while offset.item_ix > 0 && offset.offset_in_item < px(0.) {
+                offset.item_ix -= 1;
+                offset.offset_in_item += height(offset.item_ix);
+            }
+            offset.offset_in_item = offset.offset_in_item.max(px(0.));
             self.flow.list.scroll_to(offset);
             cx.notify();
             return;
@@ -928,7 +1019,23 @@ impl Reader {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke.key;
         let modifiers = &event.keystroke.modifiers;
+        if self.entry.is_none()
+            && self.overlay.is_none()
+            && !modifiers.control
+            && !modifiers.alt
+            && !modifiers.platform
+            && event.keystroke.key_char.as_deref() == Some(":")
+        {
+            self.begin(Entry::Command, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" {
+            if self.entry.is_none() && self.overlay.is_none() {
+                self.tools.selection = None;
+                self.word.selected = None;
+            }
             if self.completions.is_some() {
                 self.clear_completions();
                 cx.notify();
@@ -945,6 +1052,16 @@ impl Reader {
             return;
         }
         if self.entry.is_some() {
+            if self.entry == Some(Entry::Recent) && modifiers.control && key == "s" {
+                self.manage_document(None, true, cx);
+                window.prevent_default();
+                return;
+            }
+            if self.entry == Some(Entry::Recent) && key == "delete" && self.editor.text.is_empty() {
+                self.manage_document(None, false, cx);
+                window.prevent_default();
+                return;
+            }
             match key.as_str() {
                 "enter" => self.execute(cx),
                 "backspace" => {
@@ -1052,6 +1169,21 @@ impl Reader {
             return;
         }
         if self.overlay.is_some() {
+            if self.overlay == Some(Overlay::Notes) {
+                match key.as_str() {
+                    "down" | "j" => {
+                        self.selected =
+                            (self.selected + 1).min(self.library.marks.len().saturating_sub(1))
+                    }
+                    "up" | "k" => self.selected = self.selected.saturating_sub(1),
+                    "enter" => self.visit_note(self.selected, cx),
+                    "delete" => self.delete_note(cx),
+                    _ => return,
+                }
+                cx.notify();
+                window.prevent_default();
+                return;
+            }
             if self.overlay == Some(Overlay::Outline) {
                 let count = self.tools.outline.len();
                 match key.as_str() {
@@ -1207,11 +1339,16 @@ impl Reader {
             .line_height(px(BUFFER_HEIGHT))
             .font_family("monospace")
             .text_color(self.color(TEXT));
-        if matches!(self.entry, Some(Entry::Command | Entry::Search)) {
+        if matches!(
+            self.entry,
+            Some(Entry::Command | Entry::Search | Entry::Note)
+        ) {
             return base
                 .text_size(px(12.))
                 .child(if self.entry == Some(Entry::Search) {
                     "/"
+                } else if self.entry == Some(Entry::Note) {
+                    "note"
                 } else {
                     ":"
                 })
@@ -1401,6 +1538,7 @@ impl Reader {
             Some(Overlay::Recent) => "Recent",
             Some(Overlay::Open) => "Open document",
             Some(Overlay::Outline) => "Contents",
+            Some(Overlay::Notes) => "Highlights & notes",
             _ => "Reader commands",
         };
         let mut panel = div()
@@ -1441,6 +1579,48 @@ impl Reader {
                     ),
             );
         match self.overlay {
+            Some(Overlay::Notes) => {
+                if self.library.marks.is_empty() {
+                    panel = panel.child("No highlights or notes yet");
+                }
+                for (i, mark) in self.library.marks.iter().enumerate() {
+                    let id = mark.id;
+                    let note = mark.note.clone();
+                    panel = panel.child(
+                        div()
+                            .id(("note", i))
+                            .p_2()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .when(i == self.selected, |r| r.bg(self.color(0x344339)))
+                            .child(format!(
+                                "{} {} · {}",
+                                if self.word.document.is_some() {
+                                    "Block"
+                                } else {
+                                    "Page"
+                                },
+                                mark.page + 1,
+                                mark.quote.chars().take(160).collect::<String>()
+                            ))
+                            .child(div().text_color(self.color(MUTED)).child(mark.note.clone()))
+                            .child(
+                                div()
+                                    .id(("edit-note", i))
+                                    .text_size(px(11.))
+                                    .text_color(self.color(ACCENT))
+                                    .child("edit")
+                                    .on_click(cx.listener(move |reader, _, _, cx| {
+                                        cx.stop_propagation();
+                                        reader.edit_note(id, note.clone(), cx);
+                                    })),
+                            )
+                            .on_click(
+                                cx.listener(move |reader, _, _, cx| reader.visit_note(i, cx)),
+                            ),
+                    );
+                }
+            }
             Some(Overlay::Outline) => {
                 if self.tools.outline.is_empty() {
                     panel = panel.child("No document outline");
@@ -1550,7 +1730,11 @@ impl Reader {
                                         .text_ellipsis()
                                         .whitespace_nowrap()
                                         .text_size(px(12.))
-                                        .child(name),
+                                        .child(if session.pinned {
+                                            format!("★ {name}")
+                                        } else {
+                                            name
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -1717,10 +1901,46 @@ impl Render for Reader {
             let area = area
                 .rotated(self.active.as_ref().map(|s| s.view.rotation).unwrap_or(0))
                 .0;
-            self.scroll.set_offset(point(
-                px(-area[0] * width),
-                px(-(area[1] * width * ratio - 40.).max(0.)),
-            ));
+            if self.flow.enabled {
+                if let Some(active) = &self.active {
+                    let mut ratio = self
+                        .tools
+                        .ratios
+                        .get(active.view.page as usize)
+                        .copied()
+                        .unwrap_or(1.414);
+                    if active.view.rotation % 2 == 1 {
+                        ratio = 1. / ratio;
+                    }
+                    self.flow.list.scroll_to(ListOffset {
+                        item_ix: active.view.page as usize,
+                        offset_in_item: px((area[1] * width * ratio - 40.).max(0.)),
+                    });
+                }
+            } else {
+                self.scroll.set_offset(point(
+                    px(-area[0] * width),
+                    px(-(area[1] * width * ratio - 40.).max(0.)),
+                ));
+            }
+        }
+        if self.renders.pending().is_none()
+            && let Some(scroll) = self.tools.restore_scroll.take()
+        {
+            let page = self.active.as_ref().map(|a| a.view.page).unwrap_or(0) as usize;
+            if self.word.document.is_some() {
+                self.word.list.scroll_to(ListOffset {
+                    item_ix: page,
+                    offset_in_item: -scroll.y,
+                });
+            } else if self.flow.enabled {
+                self.flow.list.scroll_to(ListOffset {
+                    item_ix: page,
+                    offset_in_item: -scroll.y,
+                });
+            } else {
+                self.scroll.set_offset(scroll);
+            }
         }
         let mut raster = (width * window.scale_factor()).round().clamp(64., 4096.) as i32;
         if self.flow.enabled {

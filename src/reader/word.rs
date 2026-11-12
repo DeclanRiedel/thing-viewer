@@ -22,7 +22,7 @@ impl Reader {
         self.word.generation += 1;
         let generation = self.word.generation;
         self.renders.cancel();
-        self.worker.search(path.clone(), String::new());
+        self.tools.token = self.worker.search(path.clone(), String::new());
         self.entry = None;
         self.overlay = None;
         self.message = "Opening Word document…".into();
@@ -83,8 +83,14 @@ impl Reader {
             scroll,
             pages: self.pages,
             cover: None,
+            pinned: stored.as_ref().is_some_and(|s| s.pinned),
         });
         self.tools = tools::Tools::default();
+        self.library.marks.clear();
+        self.state.marks(
+            self.active.as_ref().unwrap().path.clone(),
+            state::MarkEdit::Load,
+        );
         self.tools.outline = document
             .blocks
             .iter()
@@ -162,6 +168,10 @@ impl Reader {
             .line_height(rems(1.6))
             .text_color(self.color(TEXT))
             .when(found, |r| r.bg(rgba(0xc49b2830)))
+            .when(
+                self.library.marks.iter().any(|m| m.page == index as u32),
+                |r| r.bg(rgba(0xf6d36538)),
+            )
             .when(self.word.selected == Some(index), |r| {
                 r.bg(self.color(0x344339))
             })

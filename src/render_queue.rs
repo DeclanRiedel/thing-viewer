@@ -177,4 +177,20 @@ mod tests {
         assert!(queue.complete(first.generation, true).is_none());
         assert!(queue.complete(next.generation, true).unwrap().present);
     }
+
+    #[test]
+    fn cancelled_pdf_load_cannot_overwrite_word_or_block_a_later_pdf() {
+        let mut queue = RenderQueue::default();
+        let old = start(queue.request("old.pdf".into(), view(0), 100));
+        queue.cancel();
+        assert!(queue.complete(old.generation, true).is_none());
+        let next = start(queue.request("next.pdf".into(), view(0), 100));
+        queue.cancel();
+        queue.request("last.pdf".into(), view(3), 100);
+        let completed = queue.complete(next.generation, true).unwrap();
+        assert!(!completed.present);
+        let last = completed.next.unwrap();
+        assert_eq!(last.path, PathBuf::from("last.pdf"));
+        assert!(queue.complete(last.generation, true).unwrap().present);
+    }
 }

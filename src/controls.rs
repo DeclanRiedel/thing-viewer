@@ -62,12 +62,41 @@ pub enum Command {
     Continuous,
     Set(String, String),
     Next(i32),
+    Pin(Option<String>),
+    Forget(Option<String>),
+    ClearHistory,
+    Relocate(String, String),
+    Highlight,
+    Note(String),
+    Notes,
 }
 
 pub fn parse(input: &str) -> Result<Command, String> {
     let input = input.trim().trim_start_matches(':');
     let (verb, argument) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
     let argument = argument.trim();
+    if matches!(verb, "pin" | "forget") {
+        let args = shlex::split(argument).ok_or("Unclosed path quote")?;
+        if args.len() > 1 {
+            return Err("Expected at most one quoted path".into());
+        }
+        return Ok(if verb == "pin" {
+            Command::Pin(args.into_iter().next())
+        } else {
+            Command::Forget(args.into_iter().next())
+        });
+    }
+    if verb == "relocate" {
+        let args = shlex::split(argument).ok_or("Unclosed path quote")?;
+        return if args.len() == 2 {
+            Ok(Command::Relocate(args[0].clone(), args[1].clone()))
+        } else {
+            Err("Usage: :relocate <old-path> <new-path> (quote spaces)".into())
+        };
+    }
+    if verb == "note" {
+        return Ok(Command::Note(argument.into()));
+    }
     if verb == "set" {
         return argument
             .split_once(char::is_whitespace)
@@ -108,6 +137,9 @@ pub fn parse(input: &str) -> Result<Command, String> {
         "continuous-toggle" => Ok(Command::Continuous),
         "next-page" => Ok(Command::Next(1)),
         "previous-page" => Ok(Command::Next(-1)),
+        "clear-history" => Ok(Command::ClearHistory),
+        "highlight" => Ok(Command::Highlight),
+        "notes" => Ok(Command::Notes),
         "q" | "quit" => Ok(Command::Quit),
         "darkmode-toggle" => Ok(Command::Dark),
         "rotate" => Ok(Command::Rotate(true)),
@@ -139,6 +171,13 @@ pub const COMMANDS: &[&str] = &[
     "set",
     "next-page",
     "previous-page",
+    "pin",
+    "forget",
+    "clear-history",
+    "relocate",
+    "highlight",
+    "note",
+    "notes",
 ];
 
 #[cfg(test)]

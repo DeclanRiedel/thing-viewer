@@ -16,32 +16,50 @@ pub(super) struct Tools {
     pub token: u64,
     pub searching: bool,
     pub reveal: Option<Area>,
+    pub restore_scroll: Option<Point<Pixels>>,
     pub back: Vec<(View, Point<Pixels>)>,
     pub forward: Vec<(View, Point<Pixels>)>,
 }
 
 impl Reader {
     pub(super) fn search(&mut self, query: String, cx: &mut Context<Self>) {
-        if let Some(document) = &self.word.document {
+        if let Some(document) = self.word.document.clone() {
+            let Some(active) = &self.active else { return };
+            let path = active.path.clone();
+            self.tools.token += 1;
+            let token = self.tools.token;
             self.tools.query = query.clone();
-            self.tools.hits = document
-                .blocks
-                .iter()
-                .enumerate()
-                .filter(|(_, b)| {
-                    !query.is_empty() && b.text().to_lowercase().contains(&query.to_lowercase())
-                })
-                .map(|(page, _)| Hit {
-                    page: page as u32,
-                    areas: Vec::new(),
-                })
-                .collect();
-            if self.tools.hits.is_empty() {
-                self.message = "No matches".into();
-            } else {
-                self.tools.current = self.tools.hits.len() - 1;
-                self.next_match(false, cx);
-            }
+            self.tools.hits.clear();
+            self.tools.searching = true;
+            let task = cx.background_executor().spawn(async move {
+                let query = query.to_lowercase();
+                document
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| !query.is_empty() && b.text().to_lowercase().contains(&query))
+                    .take(10_000)
+                    .map(|(page, _)| Hit {
+                        page: page as u32,
+                        areas: Vec::new(),
+                    })
+                    .collect()
+            });
+            cx.spawn(async move |weak, cx| {
+                let hits = task.await;
+                let _ = weak.update(cx, |reader, cx| {
+                    reader.search_received(
+                        pdf::SearchResult {
+                            path,
+                            token,
+                            result: Ok(hits),
+                        },
+                        cx,
+                    )
+                });
+            })
+            .detach();
+            self.message = "Searching…".into();
             cx.notify();
             return;
         }
@@ -71,7 +89,15 @@ impl Reader {
                 if self.tools.hits.is_empty() {
                     self.message = "No matches".into()
                 } else {
-                    self.tools.current = self.tools.hits.len() - 1;
+                    let page = self.active.as_ref().map(|a| a.view.page).unwrap_or(0);
+                    let index = self
+                        .tools
+                        .hits
+                        .iter()
+                        .position(|h| h.page >= page)
+                        .unwrap_or(0);
+                    self.tools.current =
+                        (index + self.tools.hits.len() - 1) % self.tools.hits.len();
                     self.next_match(false, cx);
                 }
             }
@@ -189,7 +215,7 @@ impl Reader {
     }
     pub(super) fn go_to(&mut self, page: u32, cx: &mut Context<Self>) {
         if let Some(active) = &self.active {
-            self.tools.back.push((active.view, self.scroll.offset()));
+            self.tools.back.push((active.view, self.current_scroll()));
             if self.tools.back.len() > 100 {
                 self.tools.back.remove(0);
             }
@@ -207,14 +233,14 @@ impl Reader {
         if let Some((view, scroll)) = target
             && let Some(active) = &self.active
         {
-            let current = (active.view, self.scroll.offset());
+            let current = (active.view, self.current_scroll());
             if forward {
                 self.tools.back.push(current)
             } else {
                 self.tools.forward.push(current)
             }
             self.change_view(|v, _| *v = view, cx);
-            self.scroll.set_offset(scroll);
+            self.tools.restore_scroll = Some(scroll);
         }
     }
     pub(super) fn page_layer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -240,6 +266,11 @@ impl Reader {
                     }
                 };
                 let page = reader.active.as_ref().map(|s| s.view.page).unwrap_or(0);
+                for mark in reader.library.marks.iter().filter(|m| m.page == page) {
+                    for area in &mark.areas {
+                        paint(Area(*area), 0xffcf4055, window);
+                    }
+                }
                 for (i, hit) in reader
                     .tools
                     .hits

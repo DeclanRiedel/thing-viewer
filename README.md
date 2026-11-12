@@ -4,9 +4,9 @@ A minimal Rust document reader inspired by [Zathura](https://github.com/pwmt/zat
 Open quickly, return to your place, and switch recent documents without leaving
 the keyboard. PDF uses its original pages; DOCX gets a fast, reflowed reading view.
 
-**Status: native reader shell.** `nix run` launches the GPUI application. Real PDF
-page rendering, navigation, rotation, page-color inversion, persistent recents,
-and automatic resume work. PDF search/selection and DOCX rendering remain planned.
+**Status: working native reader.** `nix run` launches the GPUI application with
+PDF text tools, optional continuous scrolling, contents/links, highlights/notes,
+native text-first DOCX, persistent recents/resume, and local settings.
 Format checkboxes stay unchecked until their full criteria pass.
 
 PDF text tools: `/` or Ctrl+F searches the document; `n`/`N` cycles highlighted
@@ -18,7 +18,7 @@ have no searchable text; OCR is not included. Text selection is within one page.
 
 `:continuous-toggle` switches between single-page reading and a virtualized
 continuous PDF list. Only visible pages and a small overdraw region render;
-the CPU raster cache is bounded to 32 MiB (one oversized raster may exceed it).
+the CPU raster/text cache defaults to 32 MiB (one oversized raster may exceed it).
 The previous single-page mode remains available for the smallest memory footprint.
 
 DOCX now opens directly through `:open`, the file dialog, and path completion.
@@ -52,6 +52,22 @@ continuous = false
 
 `tv --no-history [FILE]` skips history reads, automatic resume, position writes,
 and cover-cache writes. A small `private` indicator marks that launch.
+Highlights and notes created in private mode stay in memory for that session.
+
+Recents management: `:pin [path]` toggles a pin, `:forget [path]` removes a recent,
+and `:clear-history` clears reading history. Omit the path to use the current
+document; quote paths containing spaces. In recents, Ctrl+S toggles the selected
+pin and Delete removes the selected recent when the filter is empty.
+`:relocate "old path" "new path"` reconnects a moved PDF/DOCX and its notes.
+Pins sort first; automatic resume still follows the last successful open.
+
+Select PDF text (or click a DOCX block), then use `:highlight` or `:note your note`.
+`:notes` opens saved marks; Enter/click visits one, `edit` changes its note, and
+Delete removes it. Marks are stored in SQLite, not written into the source PDF
+or DOCX. Forgetting recents preserves deliberate annotations. Existing marks
+use page/block anchors and normalized rectangles; source edits can invalidate
+those anchors. Annotation creation is bounded to 16 MiB and 10,000 marks per
+document; individual notes are limited to 16 KiB. PDF annotation export is not included.
 
 Read [the design](docs/design.md) for startup behavior, shortcuts, storage,
 rendering, GPUI versus Rune, and implementation milestones.
@@ -79,7 +95,7 @@ The document fills the window. A 24-pixel buffer line overlays its bottom edge,
 matching the reader's background. It shows the filename, page count, a small `:`
 control, and zoom/rotation when changed. Fit-page and scrolling keep the bottom
 of the page clear of the line. Typing `:` opens command input. Secondary details
-hide when space is tight. Highlighting and editing remain future work.
+hide when space is tight. Highlights and notes live in a temporary overlay and local state.
 
 | Key or command | Action |
 | --- | --- |
@@ -115,7 +131,7 @@ rotate, or invert a document. They are cached on open; showing recents does not
 reopen or re-render files. Cards wrap to fit the window. Arrows select; Enter or a
 click resumes. Recents filters up to 100 saved documents, excludes the active file,
 and restores each document's page, rotation, fit, colors, and scroll offset across
-restarts. PDFs are currently viewed one page at a time; continuous scrolling is planned.
+restarts. PDF supports single-page or optional continuous reading; DOCX uses reflow.
 
 Rapid paging keeps one render in flight and coalesces further input to the latest
 destination. Completed pages remain visible during key repeat; repeated keys at
@@ -129,7 +145,7 @@ History lives in `$XDG_STATE_HOME/thing-viewer/state.sqlite3`, defaulting to
 `$XDG_CACHE_HOME/thing-viewer/covers`, defaulting to `~/.cache/thing-viewer/covers`.
 `nix run` uses these normal home directories: rebuilding or leaving a Nix shell
 does not clear them. Paths use their absolute native bytes, including non-UTF-8
-filenames. Symlink aliases and moved-file relocation remain future work.
+filenames. Symlink aliases remain future work; `:relocate` reconnects moved files.
 
 A background worker owns SQLite and cache I/O. Reading positions save after
 250 ms of inactivity, with a one-second maximum delay during continuous movement,
@@ -137,7 +153,7 @@ and flush on switching, `:quit`, and window close. Successful opens set recency;
 failed opens preserve history. A missing last document opens recents. A damaged,
 locked, or newer database reports an error while leaving reading available.
 An older tv instance cannot overwrite a file's position after a newer instance
-has opened it. Settings and command-line history are not persisted yet.
+has opened it. Settings are persisted separately; command-line history remains session-only.
 
 Only the active cover and four recent covers stay decoded in memory (at most
 about 0.62 MiB of pixel data); the other history entries are metadata. Opening
@@ -177,8 +193,8 @@ expand coverage after that reading loop works.
   scanned pages, mixed page sizes, and password-protected files in validation.
   Implemented: page rasterization, pan/zoom, page navigation, rotation, color
   inversion, persistent reading positions, automatic resume, and document
-  switching. Search, selection, links, outline, passwords, and the broader
-  fixture corpus remain outstanding.
+  switching, text search/selection, links, outline, continuous scrolling, and local
+  annotations. Password entry and the broader fixture corpus remain outstanding.
 - [ ] **Word DOCX** (`.docx`) → native semantic blocks and reflow; paragraphs,
   headings, lists, basic tables, links, and inline images. Restore a block/text
   anchor. Approximate formatting is intentional; Word pagination is not a goal.

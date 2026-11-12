@@ -25,12 +25,52 @@ pub struct Reading {
     pub view: View,
     pub scroll: [f32; 2],
     pub pages: u32,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Annotation {
+    pub id: i64,
+    pub page: u32,
+    pub quote: String,
+    pub note: String,
+    pub areas: Vec<[f32; 4]>,
+}
+impl Annotation {
+    fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.quote.len() <= 65536 && self.note.len() <= 16384 && self.areas.len() <= 20_000,
+            "Annotation is too large"
+        );
+        anyhow::ensure!(
+            self.areas
+                .iter()
+                .flatten()
+                .all(|n| n.is_finite() && n.abs() < 16.),
+            "Invalid annotation coordinates"
+        );
+        Ok(())
+    }
+}
+pub enum Mutation {
+    Pin(PathBuf, bool),
+    Forget(PathBuf),
+    Clear,
+    Relocate(PathBuf, PathBuf),
+}
+pub enum MarkEdit {
+    Load,
+    Add(Annotation),
+    Note(i64, String),
+    Delete(i64),
 }
 
 pub enum Event {
-    Ready(Result<Vec<Reading>>),
+    Ready(Result<(Vec<Reading>, Option<PathBuf>)>),
     Covers(Vec<(PathBuf, image::RgbaImage)>),
     Failed(String),
+    History(Vec<Reading>),
+    Marks(PathBuf, Result<Vec<Annotation>>),
 }
 
 enum Command {
@@ -39,6 +79,8 @@ enum Command {
     Covers(Vec<PathBuf>),
     Flush(flume::Sender<Result<(), String>>),
     Stop,
+    Manage(Mutation),
+    Marks(PathBuf, MarkEdit),
 }
 
 pub struct Worker(flume::Sender<Command>);
@@ -51,13 +93,64 @@ impl Worker {
             .name("tv-state".into())
             .spawn(move || {
                 if !enabled {
-                    let _ = events.send(Event::Ready(Ok(Vec::new())));
+                    let _ = events.send(Event::Ready(Ok((Vec::new(), None))));
+                    let mut annotations: HashMap<PathBuf, Vec<Annotation>> = HashMap::new();
+                    let mut id = 0;
                     while let Ok(command) = requests.recv() {
                         match command {
                             Command::Flush(reply) => {
                                 let _ = reply.send(Ok(()));
                             }
                             Command::Stop => break,
+                            Command::Marks(path, edit) => {
+                                let marks = annotations.entry(path.clone()).or_default();
+                                match edit {
+                                    MarkEdit::Load => {}
+                                    MarkEdit::Add(mut mark) => {
+                                        if let Err(error) = mark.validate() {
+                                            let _ = events.send(Event::Marks(path, Err(error)));
+                                            continue;
+                                        }
+                                        let bytes = |m: &Annotation| {
+                                            m.quote.len()
+                                                + m.note.len()
+                                                + m.areas.len() * std::mem::size_of::<[f32; 4]>()
+                                        };
+                                        if marks.len() >= 10_000
+                                            || marks.iter().map(bytes).sum::<usize>() + bytes(&mark)
+                                                > 16 * 1024 * 1024
+                                        {
+                                            let _ = events.send(Event::Marks(
+                                                path,
+                                                Err(anyhow::anyhow!("Annotation budget exceeded")),
+                                            ));
+                                            continue;
+                                        }
+                                        id += 1;
+                                        mark.id = id;
+                                        marks.push(mark)
+                                    }
+                                    MarkEdit::Note(id, note) => {
+                                        if note.len() > 16384 {
+                                            let _ = events.send(Event::Marks(
+                                                path,
+                                                Err(anyhow::anyhow!("Note is too long")),
+                                            ));
+                                            continue;
+                                        }
+                                        if let Some(mark) = marks.iter_mut().find(|m| m.id == id) {
+                                            mark.note = note;
+                                        }
+                                    }
+                                    MarkEdit::Delete(id) => marks.retain(|m| m.id != id),
+                                }
+                                let _ = events.send(Event::Marks(path, Ok(marks.clone())));
+                            }
+                            Command::Manage(_) => {
+                                let _ = events.send(Event::Failed(
+                                    "History is disabled for this launch".into(),
+                                ));
+                            }
                             _ => {}
                         }
                     }
@@ -65,7 +158,9 @@ impl Worker {
                 }
                 let mut store = paths().and_then(|(db, cache)| Store::open(&db, cache));
                 let loaded = match &store {
-                    Ok(store) => store.load(),
+                    Ok(store) => store
+                        .load()
+                        .and_then(|records| Ok((records, store.resume()?))),
                     Err(error) => Err(anyhow::anyhow!("{error:#}")),
                 };
                 let _ = events.send(Event::Ready(loaded));
@@ -81,6 +176,21 @@ impl Worker {
                             .map_err(|_| flume::RecvTimeoutError::Disconnected)
                     };
                     let outcome = match command {
+                        Ok(Command::Manage(action)) => flush_pending(&mut store, &mut pending)
+                            .and_then(|_| {
+                                let store = store.as_mut().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                                store.manage(action)?;
+                                let _ = events.send(Event::History(store.load()?));
+                                Ok(())
+                            }),
+                        Ok(Command::Marks(path, edit)) => {
+                            let result = store
+                                .as_mut()
+                                .map_err(|e| anyhow::anyhow!("{e:#}"))
+                                .and_then(|store| store.marks(&path, edit));
+                            let _ = events.send(Event::Marks(path, result));
+                            Ok(())
+                        }
                         Ok(Command::Activate(record, cover)) => {
                             flush_pending(&mut store, &mut pending).and_then(|_| {
                                 store
@@ -151,6 +261,12 @@ impl Worker {
         let _ = self.0.send(Command::Flush(send));
         receive
     }
+    pub fn manage(&self, action: Mutation) {
+        let _ = self.0.send(Command::Manage(action));
+    }
+    pub fn marks(&self, path: PathBuf, edit: MarkEdit) {
+        let _ = self.0.send(Command::Marks(path, edit));
+    }
 }
 
 impl Drop for Worker {
@@ -218,18 +334,32 @@ impl Store {
         db.busy_timeout(Duration::from_millis(250))?;
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         anyhow::ensure!(
-            version <= 1,
+            version <= 2,
             "History schema {version} is newer than this reader"
         );
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA cache_size=-128;
-            CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY CHECK(id=1), value INTEGER NOT NULL);
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA cache_size=-128;")?;
+        let transaction = db.unchecked_transaction()?;
+        let version: u32 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        anyhow::ensure!(version <= 2, "History schema is newer than this reader");
+        transaction.execute_batch("CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY CHECK(id=1), value INTEGER NOT NULL);
             INSERT OR IGNORE INTO clock VALUES(1,0);
             CREATE TABLE IF NOT EXISTS documents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, path BLOB NOT NULL UNIQUE, sequence INTEGER NOT NULL,
                 page INTEGER NOT NULL, pages INTEGER NOT NULL, rotation INTEGER NOT NULL,
                 dark INTEGER NOT NULL, fit INTEGER NOT NULL, zoom REAL NOT NULL,
-                x REAL NOT NULL, y REAL NOT NULL);
-            PRAGMA user_version=1;")?;
+                x REAL NOT NULL, y REAL NOT NULL, pinned INTEGER NOT NULL DEFAULT 0);")?;
+        transaction.execute("UPDATE clock SET value=MAX(value,(SELECT COALESCE(MAX(sequence),0) FROM documents)) WHERE id=1",[])?;
+        if version == 1 {
+            transaction.execute_batch(
+                "ALTER TABLE documents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+        transaction.execute_batch("CREATE TABLE IF NOT EXISTS annotations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,path BLOB NOT NULL,page INTEGER NOT NULL,
+            quote TEXT NOT NULL,note TEXT NOT NULL,areas TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS annotations_path ON annotations(path); PRAGMA user_version=2;")?;
+        transaction.commit()?;
         Ok(Self {
             db,
             cache,
@@ -239,8 +369,8 @@ impl Store {
 
     fn load(&self) -> Result<Vec<Reading>> {
         let mut query = self.db.prepare(
-            "SELECT path,page,pages,rotation,dark,fit,zoom,x,y
-            FROM documents ORDER BY sequence DESC LIMIT 100",
+            "SELECT path,page,pages,rotation,dark,fit,zoom,x,y,pinned
+            FROM documents ORDER BY pinned DESC,sequence DESC LIMIT 100",
         )?;
         let rows = query.query_map([], |row| {
             let zoom: f32 = row.get(6)?;
@@ -258,6 +388,7 @@ impl Store {
                     fit,
                 },
                 pages: row.get(2)?,
+                pinned: row.get(9)?,
                 scroll: [row.get(7)?, row.get(8)?].map(|v: f32| if v.is_finite() { v } else { 0. }),
             })
         })?;
@@ -282,13 +413,14 @@ impl Store {
             params![record.path.as_os_str().as_bytes(),sequence,record.view.page,record.pages,
                 record.view.rotation,record.view.dark,fit,zoom,record.scroll[0],record.scroll[1]], |row| row.get(0))?;
         let evicted = {
-            let mut query = transaction
-                .prepare("SELECT id FROM documents ORDER BY sequence DESC LIMIT -1 OFFSET 100")?;
+            let mut query = transaction.prepare(
+                "SELECT id FROM documents ORDER BY pinned DESC,sequence DESC LIMIT -1 OFFSET 100",
+            )?;
             query
                 .query_map([], |row| row.get::<_, i64>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        transaction.execute("DELETE FROM documents WHERE id NOT IN (SELECT id FROM documents ORDER BY sequence DESC LIMIT 100)", [])?;
+        transaction.execute("DELETE FROM documents WHERE id NOT IN (SELECT id FROM documents ORDER BY pinned DESC,sequence DESC LIMIT 100)", [])?;
         transaction.commit()?;
         self.owned.insert(record.path.clone(), sequence);
         if self.owned.len() > LIMIT {
@@ -336,6 +468,151 @@ impl Store {
             )?;
         }
         Ok(())
+    }
+
+    fn resume(&self) -> Result<Option<PathBuf>> {
+        let path: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT path FROM documents ORDER BY sequence DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(path.map(|p| PathBuf::from(OsString::from_vec(p))))
+    }
+    fn manage(&mut self, action: Mutation) -> Result<()> {
+        match action {
+            Mutation::Pin(path, pinned) => {
+                if pinned {
+                    let count: i64 = self.db.query_row(
+                        "SELECT COUNT(*) FROM documents WHERE pinned=1",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    anyhow::ensure!(count < 99, "At most 99 documents can be pinned");
+                }
+                anyhow::ensure!(
+                    self.db.execute(
+                        "UPDATE documents SET pinned=?1 WHERE path=?2",
+                        params![pinned, path.as_os_str().as_bytes()]
+                    )? > 0,
+                    "Document not in history"
+                );
+            }
+            Mutation::Forget(path) => {
+                let id: Option<i64> = self
+                    .db
+                    .query_row(
+                        "SELECT id FROM documents WHERE path=?1",
+                        [path.as_os_str().as_bytes()],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                self.db.execute(
+                    "DELETE FROM documents WHERE path=?1",
+                    [path.as_os_str().as_bytes()],
+                )?;
+                self.owned.remove(&path);
+                if let Some(id) = id {
+                    let _ = fs::remove_file(self.cover_path(id));
+                }
+            }
+            Mutation::Clear => {
+                self.db.execute("DELETE FROM documents", [])?;
+                self.owned.clear();
+                if let Ok(files) = fs::read_dir(&self.cache) {
+                    for file in files.flatten() {
+                        if file.path().extension().is_some_and(|e| e == "bgra") {
+                            let _ = fs::remove_file(file.path());
+                        }
+                    }
+                }
+            }
+            Mutation::Relocate(old, new) => {
+                anyhow::ensure!(
+                    new.is_absolute() && new.is_file(),
+                    "Replacement file does not exist"
+                );
+                anyhow::ensure!(
+                    old.extension().map(|e| e.to_ascii_lowercase())
+                        == new.extension().map(|e| e.to_ascii_lowercase()),
+                    "Replacement must have the same document type"
+                );
+                let transaction = self.db.transaction()?;
+                anyhow::ensure!(
+                    transaction.execute(
+                        "UPDATE documents SET path=?1 WHERE path=?2",
+                        params![new.as_os_str().as_bytes(), old.as_os_str().as_bytes()]
+                    )? > 0,
+                    "Old path not in history"
+                );
+                transaction.execute(
+                    "UPDATE annotations SET path=?1 WHERE path=?2",
+                    params![new.as_os_str().as_bytes(), old.as_os_str().as_bytes()],
+                )?;
+                transaction.commit()?;
+                if let Some(owner) = self.owned.remove(&old) {
+                    self.owned.insert(new, owner);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn marks(&mut self, path: &Path, edit: MarkEdit) -> Result<Vec<Annotation>> {
+        let key = path.as_os_str().as_bytes();
+        match edit {
+            MarkEdit::Load => {}
+            MarkEdit::Add(mark) => {
+                mark.validate()?;
+                let areas = serde_json::to_string(&mark.areas)?;
+                let (count,bytes):(i64,i64)=self.db.query_row("SELECT COUNT(*),COALESCE(SUM(LENGTH(CAST(quote AS BLOB))+LENGTH(CAST(note AS BLOB))+LENGTH(CAST(areas AS BLOB))),0) FROM annotations WHERE path=?1",[key],|r|Ok((r.get(0)?,r.get(1)?)))?;
+                anyhow::ensure!(
+                    count < 10_000
+                        && bytes as usize + areas.len() + mark.quote.len() + mark.note.len()
+                            <= 16 * 1024 * 1024,
+                    "Annotation budget exceeded (16 MiB per document)"
+                );
+                self.db.execute(
+                    "INSERT INTO annotations(path,page,quote,note,areas) VALUES(?1,?2,?3,?4,?5)",
+                    params![key, mark.page, mark.quote, mark.note, areas],
+                )?;
+            }
+            MarkEdit::Note(id, note) => {
+                anyhow::ensure!(note.len() <= 16384, "Note is too long");
+                self.db.execute(
+                    "UPDATE annotations SET note=?1 WHERE id=?2 AND path=?3",
+                    params![note, id, key],
+                )?;
+            }
+            MarkEdit::Delete(id) => {
+                self.db.execute(
+                    "DELETE FROM annotations WHERE id=?1 AND path=?2",
+                    params![id, key],
+                )?;
+            }
+        }
+        let mut query=self.db.prepare("SELECT id,page,quote,note,areas FROM annotations WHERE path=?1 ORDER BY page,id LIMIT 10000")?;
+        let rows = query.query_map([key], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, page, quote, note, areas) = row?;
+            Ok(Annotation {
+                id,
+                page,
+                quote,
+                note,
+                areas: serde_json::from_str(&areas)?,
+            })
+        })
+        .collect()
     }
 
     fn cover_path(&self, id: i64) -> PathBuf {
@@ -395,6 +672,7 @@ mod tests {
             },
             scroll: [-13., -250.],
             pages: 80,
+            pinned: false,
         }
     }
 
@@ -460,6 +738,100 @@ mod tests {
                 Path::new("/home/a/.local/state")
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pins_preserve_resume_and_annotations_follow_relocation() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("tv-library-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        let a = root.join("a.pdf");
+        let b = root.join("b.pdf");
+        let moved = root.join("moved.pdf");
+        fs::write(&moved, b"")?;
+        let mut store = Store::open(&root.join("state.sqlite3"), root.join("cache"))?;
+        let mut first = record("", 3);
+        first.path = a.clone();
+        let mut second = record("", 8);
+        second.path = b.clone();
+        store.activate(&first, None)?;
+        store.activate(&second, None)?;
+        store.manage(Mutation::Pin(a.clone(), true))?;
+        assert!(store.load()?[0].pinned);
+        assert_eq!(store.resume()?, Some(b));
+        let marks = store.marks(
+            &a,
+            MarkEdit::Add(Annotation {
+                id: 0,
+                page: 3,
+                quote: "quoted text".into(),
+                note: "first".into(),
+                areas: vec![[0.1, 0.2, 0.3, 0.4]],
+            }),
+        )?;
+        let id = marks[0].id;
+        store.marks(&a, MarkEdit::Note(id, "updated".into()))?;
+        store.manage(Mutation::Relocate(a.clone(), moved.clone()))?;
+        assert!(store.marks(&a, MarkEdit::Load)?.is_empty());
+        assert_eq!(store.marks(&moved, MarkEdit::Load)?[0].note, "updated");
+        store.manage(Mutation::Forget(moved.clone()))?;
+        assert_eq!(
+            store.marks(&moved, MarkEdit::Load)?.len(),
+            1,
+            "forgetting recents must preserve deliberate notes"
+        );
+        store.marks(&moved, MarkEdit::Delete(id))?;
+        assert!(store.marks(&moved, MarkEdit::Load)?.is_empty());
+        store.manage(Mutation::Clear)?;
+        assert!(store.load()?.is_empty());
+        drop(store);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn schema_one_migrates_without_losing_positions() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("tv-migration-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root)?;
+        let path = root.join("state.sqlite3");
+        let db = Connection::open(&path)?;
+        db.execute_batch("CREATE TABLE documents (id INTEGER PRIMARY KEY,path BLOB UNIQUE,sequence INTEGER,page INTEGER,pages INTEGER,rotation INTEGER,dark INTEGER,fit INTEGER,zoom REAL,x REAL,y REAL); PRAGMA user_version=1;")?;
+        db.execute(
+            "INSERT INTO documents VALUES(1,?1,1,7,80,0,0,0,1,0,-30)",
+            [b"/tmp/kept.pdf".as_slice()],
+        )?;
+        drop(db);
+        let store = Store::open(&path, root.join("cache"))?;
+        let records = store.load()?;
+        assert_eq!(records[0].view.page, 7);
+        assert!(!records[0].pinned);
+        drop(store);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+    #[test]
+    fn private_worker_keeps_annotations_in_memory_without_history() -> Result<()> {
+        let (worker, events) = Worker::new(false);
+        assert!(
+            matches!(events.recv_timeout(Duration::from_secs(2))?,Event::Ready(Ok((records,None))) if records.is_empty())
+        );
+        let path = PathBuf::from("/tmp/private.pdf");
+        worker.marks(
+            path.clone(),
+            MarkEdit::Add(Annotation {
+                id: 0,
+                page: 0,
+                quote: "temporary".into(),
+                note: String::new(),
+                areas: Vec::new(),
+            }),
+        );
+        assert!(
+            matches!(events.recv_timeout(Duration::from_secs(2))?,Event::Marks(_,Ok(marks)) if marks.len()==1)
+        );
+        let flush = worker.flush();
+        assert!(flush.recv_timeout(Duration::from_secs(2))?.is_ok());
         Ok(())
     }
 

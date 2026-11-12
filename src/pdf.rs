@@ -107,18 +107,11 @@ impl Worker {
                             anyhow::ensure!(loaded_path == job.path, "Document changed");
                             let page = doc.pages().get(job.page as i32)?;
                             let text = page.text()?;
+                            let geometry = Geometry::new(&page);
                             let search = text.search(&job.query, &PdfSearchOptions::new())?;
                             for segments in search.iter(PdfSearchDirection::SearchForward) {
-                                let areas = segments
-                                    .iter()
-                                    .map(|s| {
-                                        normalize(
-                                            s.bounds(),
-                                            page.width().value,
-                                            page.height().value,
-                                        )
-                                    })
-                                    .collect();
+                                let areas =
+                                    segments.iter().map(|s| geometry.area(s.bounds())).collect();
                                 job.hits.push(Hit {
                                     page: job.page,
                                     areas,
@@ -181,7 +174,18 @@ impl Worker {
                                     .iter()
                                     .take(10_000)
                                     .filter_map(|b| {
-                                        let page = b.destination()?.page_index().ok()? as u32;
+                                        let page = b
+                                            .destination()
+                                            .and_then(|d| d.page_index().ok())
+                                            .or_else(|| {
+                                                b.action()?
+                                                    .as_local_destination_action()?
+                                                    .destination()
+                                                    .ok()?
+                                                    .page_index()
+                                                    .ok()
+                                            })?
+                                            as u32;
                                         let mut depth = 0;
                                         let mut parent = b.parent();
                                         while let Some(p) = parent {
@@ -287,7 +291,7 @@ fn raster(document: &PdfDocument<'_>, request: &Request) -> Result<Page> {
     let page = document
         .pages()
         .get(request.view.page.min(pages - 1) as i32)?;
-    let (width, height) = (page.width().value, page.height().value);
+    let geometry = Geometry::new(&page);
     let text = page
         .text()
         .map(|text| PageText {
@@ -297,10 +301,10 @@ fn raster(document: &PdfDocument<'_>, request: &Request) -> Result<Page> {
                 .take(200_000)
                 .filter_map(|c| {
                     Some(Glyph {
-                        text: c.unicode_string()?,
+                        text: c.unicode_char()?,
                         area: c
                             .loose_bounds()
-                            .map(|r| normalize(r, width, height))
+                            .map(|r| geometry.area(r))
                             .unwrap_or_default(),
                     })
                 })
@@ -315,9 +319,18 @@ fn raster(document: &PdfDocument<'_>, request: &Request) -> Result<Page> {
                 .destination()
                 .and_then(|d| d.page_index().ok())
                 .map(|p| Target::Page(p as u32))
+                .or_else(|| {
+                    link.action()?
+                        .as_local_destination_action()?
+                        .destination()
+                        .ok()?
+                        .page_index()
+                        .ok()
+                        .map(|p| Target::Page(p as u32))
+                })
                 .or_else(|| link.action()?.as_uri_action()?.uri().ok().map(Target::Uri))?;
             Some(Link {
-                area: normalize(link.rect().ok()?, width, height),
+                area: geometry.area(link.rect().ok()?),
                 target,
             })
         })
@@ -335,13 +348,74 @@ fn raster(document: &PdfDocument<'_>, request: &Request) -> Result<Page> {
     })
 }
 
-fn normalize(rect: PdfRect, width: f32, height: f32) -> Area {
-    Area([
-        rect.left().value / width,
-        1. - rect.top().value / height,
-        rect.width().value / width,
-        rect.height().value / height,
-    ])
+struct Geometry {
+    width: f32,
+    height: f32,
+    device: [f32; 2],
+    points: [(f32, f32); 3],
+}
+impl Geometry {
+    fn new(page: &PdfPage<'_>) -> Self {
+        let width = page.width().value.max(1.);
+        let height = page.height().value.max(1.);
+        let device = [
+            10000.,
+            (10000. * height / width).round().clamp(1., 1000000.),
+        ];
+        let config = PdfRenderConfig::new()
+            .set_target_width(device[0] as i32)
+            .set_target_height(device[1] as i32)
+            .rotate(PdfPageRenderRotation::None, true);
+        let convert = |x, y| {
+            page.points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &config)
+                .ok()
+                .map(|(x, y)| (x as f32, y as f32))
+        };
+        let points = match (convert(0., 0.), convert(width, 0.), convert(0., height)) {
+            (Some(a), Some(b), Some(c)) => [a, b, c],
+            _ => [(0., device[1]), (device[0], device[1]), (0., 0.)],
+        };
+        Self {
+            width,
+            height,
+            device,
+            points,
+        }
+    }
+    fn area(&self, rect: PdfRect) -> Area {
+        let convert = |x: f32, y: f32| {
+            let [a, b, c] = self.points;
+            (
+                (a.0 + (b.0 - a.0) * x / self.width + (c.0 - a.0) * y / self.height)
+                    / self.device[0],
+                (a.1 + (b.1 - a.1) * x / self.width + (c.1 - a.1) * y / self.height)
+                    / self.device[1],
+            )
+        };
+        let corners = [
+            convert(rect.left().value, rect.top().value),
+            convert(rect.right().value, rect.top().value),
+            convert(rect.left().value, rect.bottom().value),
+            convert(rect.right().value, rect.bottom().value),
+        ];
+        if !corners
+            .iter()
+            .all(|(x, y)| x.is_finite() && y.is_finite() && x.abs() < 16. && y.abs() < 16.)
+        {
+            return Area::default();
+        }
+        let left = corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+        let top = corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+        let right = corners
+            .iter()
+            .map(|p| p.0)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let bottom = corners
+            .iter()
+            .map(|p| p.1)
+            .fold(f32::NEG_INFINITY, f32::max);
+        Area([left, top, right - left, bottom - top])
+    }
 }
 
 fn render_image(
@@ -433,7 +507,7 @@ mod tests {
                 .text
                 .glyphs
                 .iter()
-                .map(|g| g.text.as_str())
+                .map(|g| g.text)
                 .collect::<String>()
                 .contains("Needle needle")
         );

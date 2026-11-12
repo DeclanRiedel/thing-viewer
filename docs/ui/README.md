@@ -9,7 +9,8 @@ the native application and this contract define current behavior.
 
 The document fills the window, with a 24-pixel bottom buffer overlay matching
 the canvas background. It has no separator border, branding, or mode labels.
-Default fit-width uses all available horizontal space. The overlay shows filename,
+Default fit-width uses all available horizontal space. `:continuous-toggle`
+uses a virtualized page list with a bounded raster/text cache. The overlay shows filename,
 PDF page/count, zoom/rotation only when changed, and a small `:` control. There is
 no recents label on the line. Long names truncate and secondary details hide on
 narrow windows. Fit-page leaves the whole page above the overlay; bottom scroll
@@ -107,8 +108,9 @@ Covers are stored separately in the XDG cache. Only the active cover and four
 recent covers remain decoded; other covers load from cache in the background.
 A failed or missing cover shows a PDF placeholder without preventing reading.
 Opening this overlay performs no PDF parsing or rendering.
-Highlighting, PDF text
-selection/search, password entry, and DOCX import also remain planned. The path
+PDF search and single-page text selection are implemented, along with local
+highlights/notes and text-first DOCX import. Password entry and native PDF
+annotation export remain planned. The path
 overlay can invoke the desktop's native file dialog through GPUI.
 
 ## UI review checks
@@ -131,3 +133,22 @@ overlay can invoke the desktop's native file dialog through GPUI.
 
 The historical HTML sketch uses sample content and has a smaller command set.
 Browser-reserved shortcuts do not define the native application's behavior.
+
+## Reading tools
+
+`/` or Ctrl+F starts search; `n`/`N` visits matches. Drag selects PDF text within
+one page; `y`/Ctrl+C copies. DOCX selects and copies complete text blocks. `o`
+or `:outline` opens contents, and Alt+Left/Right traverses internal navigation.
+The document stays usable while PDF search yields between pages.
+
+`:highlight` saves the selection; `:note TEXT` adds a comment. `:notes` lists
+marks; Enter/click visits one, the edit control opens a single-line note field,
+and Delete removes a mark. Records live in SQLite and never modify source files.
+
+Recents supports Ctrl+S to pin and Delete to forget with an empty filter.
+`:pin`, `:forget`, `:clear-history`, and `:relocate OLD NEW` expose the same local
+management actions. Pins affect ordering, while resume follows successful use.
+Forgetting history preserves explicit notes. `--no-history` keeps notes in memory.
+
+`:set` changes theme, default fit/zoom, continuous mode, or cache size; TOML
+settings also map reader keys to commands. Text fields retain their editing keys.
