@@ -96,6 +96,18 @@ tv
 With no path, `tv` resumes the last document. This launches the graphical reader
 from your terminal; a desktop session is required.
 
+The package includes one launcher for terminal and desktop use. It recovers a
+missing Wayland display from the user runtime directory and supplies the Nix
+Vulkan driver search path. Launcher changes do not rebuild the Rust binary.
+
+On desktops that do not search the Nix profile for application entries, expose
+the packaged entry to Fuzzel and other launchers:
+
+```sh
+mkdir -p ~/.local/share/applications
+ln -sfn ~/.nix-profile/share/applications/thing-viewer.desktop ~/.local/share/applications/thing-viewer.desktop
+```
+
 To run directly from the checkout without installing:
 
 ```sh

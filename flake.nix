@@ -37,7 +37,7 @@
               ./src
             ];
           };
-          package = pkgs.rustPlatform.buildRustPackage {
+          binary = pkgs.rustPlatform.buildRustPackage {
             pname = manifest.package.name;
             version = manifest.package.version;
             src = source;
@@ -48,11 +48,6 @@
               makeWrapper
             ];
             buildInputs = nativeLibraries;
-            postInstall = ''
-              wrapProgram "$out/bin/tv" \
-                --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath nativeLibraries}" \
-                --set TV_PDFIUM_LIBRARY "${pkgs.pdfium}/lib/libpdfium.so"
-            '';
             preCheck = ''
               export TV_PDFIUM_LIBRARY="${pkgs.pdfium}/lib/libpdfium.so"
             '';
@@ -63,6 +58,44 @@
               platforms = systems;
             };
           };
+          package = pkgs.symlinkJoin {
+            name = "${manifest.package.name}-${manifest.package.version}";
+            paths = [ binary ];
+            nativeBuildInputs = [ pkgs.makeWrapper ];
+            postBuild = ''
+              wrapProgram "$out/bin/tv" \
+                --run 'if [ -z "''${WAYLAND_DISPLAY:-}" ]; then
+                  runtime="''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+                  for socket in "$runtime"/wayland-*; do
+                    if [ -S "$socket" ]; then
+                      export XDG_RUNTIME_DIR="$runtime"
+                      export WAYLAND_DISPLAY="$socket"
+                      break
+                    fi
+                  done
+                fi' \
+                --run 'export XDG_DATA_DIRS="$HOME/.nix-profile/share:/nix/var/nix/profiles/default/share:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"' \
+                --prefix XDG_DATA_DIRS : "${pkgs.mesa}/share" \
+                --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath nativeLibraries}" \
+                --set TV_PDFIUM_LIBRARY "${pkgs.pdfium}/lib/libpdfium.so"
+              mkdir -p "$out/share/applications"
+              cat > "$out/share/applications/thing-viewer.desktop" <<EOF
+              [Desktop Entry]
+              Type=Application
+              Name=ThingViewer
+              GenericName=Document Viewer
+              Comment=Read PDF and DOCX documents
+              Exec=$out/bin/tv %f
+              Icon=application-pdf
+              Terminal=false
+              Categories=Office;Viewer;
+              MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;
+              Keywords=tv;PDF;DOCX;reader;
+              EOF
+            '';
+            inherit (binary) meta;
+          };
+
         in
         {
           inherit package;
@@ -95,7 +128,7 @@
                   cargo fmt --all -- --check
                   touch "$out"
                 '';
-            clippy = package.overrideAttrs (old: {
+            clippy = binary.overrideAttrs (old: {
               pname = "thing-viewer-clippy";
               nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.clippy ];
               buildPhase = ''
