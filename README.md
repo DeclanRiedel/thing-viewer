@@ -17,7 +17,7 @@ Search yields to page rendering and stops at 10,000 results. Image-only scans
 have no searchable text; OCR is not included. Text selection is within one page.
 
 `:continuous-toggle` switches between single-page reading and a virtualized
-continuous PDF list. Only visible pages and a small overdraw region render;
+continuous PDF list and saves that preference across restarts. Only visible pages and a small overdraw region render;
 the CPU raster/text cache defaults to 32 MiB (one oversized raster may exceed it).
 The previous single-page mode remains available for the smallest memory footprint.
 

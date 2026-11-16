@@ -820,7 +820,13 @@ impl Reader {
             }
             Ok(Command::Back) => self.navigate(false, cx),
             Ok(Command::Forward) => self.navigate(true, cx),
-            Ok(Command::Continuous) => self.toggle_flow(cx),
+            Ok(Command::Continuous) => {
+                self.toggle_flow(cx);
+                if self.word.document.is_none() {
+                    self.settings.continuous = self.flow.enabled;
+                    self.save_settings();
+                }
+            }
             Ok(Command::Next(delta)) => self.change_view(|v, p| v.turn(delta, p), cx),
             Ok(Command::Pin(path)) => self.manage_document(path, true, cx),
             Ok(Command::Forget(path)) => self.manage_document(path, false, cx),
@@ -855,19 +861,8 @@ impl Reader {
                             self.change_view(|v, _| v.fit = fit, cx);
                         }
                         self.settings = settings.clone();
-                        let task = cx
-                            .background_executor()
-                            .spawn(async move { settings.save() });
-                        cx.spawn(async move |weak, cx| {
-                            if let Err(error) = task.await {
-                                let _ = weak.update(cx, |r, cx| {
-                                    r.message = format!("Cannot save settings: {error:#}");
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .detach();
                         self.message = format!("{key} = {value}");
+                        self.save_settings();
                     }
                 }
             }
@@ -877,6 +872,14 @@ impl Reader {
             }
         }
         cx.notify();
+    }
+
+    // Complete small settings writes before accepting another command or quitting.
+    // This also prevents older asynchronous saves from overwriting newer choices.
+    fn save_settings(&mut self) {
+        if let Err(error) = self.settings.save() {
+            self.message = format!("Cannot save settings: {error:#}");
+        }
     }
 
     fn pan(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
