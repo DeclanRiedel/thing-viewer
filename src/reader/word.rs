@@ -25,10 +25,17 @@ impl Reader {
         self.tools.token = self.worker.search(path.clone(), String::new());
         self.entry = None;
         self.overlay = None;
-        self.message = "Opening Word document…".into();
+        let format = crate::formats::label(&path);
+        self.message = format!("Opening {format} document…");
         let task = cx.background_executor().spawn({
             let path = path.clone();
-            async move { docx::read(&path) }
+            async move {
+                if crate::formats::extension(&path) == "epub" {
+                    crate::epub::read(&path)
+                } else {
+                    docx::read(&path)
+                }
+            }
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -38,10 +45,10 @@ impl Reader {
                 }
                 match result {
                     Err(error) => {
-                        reader.message = format!("Cannot open DOCX: {error:#}");
+                        reader.message = format!("Cannot open {format}: {error:#}");
                         if reader.restoring {
                             reader.begin(Entry::Recent, cx);
-                            reader.message = format!("Cannot resume DOCX: {error:#}");
+                            reader.message = format!("Cannot resume {format}: {error:#}");
                         }
                     }
                     Ok(document) => reader.word_loaded(path, document, cx),
@@ -89,21 +96,23 @@ impl Reader {
             self.active.as_ref().unwrap().path.clone(),
             state::MarkEdit::Load,
         );
-        self.tools.outline = document
-            .blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(i, b)| match b {
-                Block::Paragraph { text, heading, .. } if *heading > 0 => {
-                    Some(crate::text::Heading {
-                        title: text.clone(),
-                        page: i as u32,
-                        depth: usize::from(*heading - 1),
-                    })
-                }
-                _ => None,
-            })
-            .collect();
+        self.tools.outline = document.outline.clone().unwrap_or_else(|| {
+            document
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| match b {
+                    Block::Paragraph { text, heading, .. } if *heading > 0 => {
+                        Some(crate::text::Heading {
+                            title: text.clone(),
+                            page: i as u32,
+                            depth: usize::from(*heading - 1),
+                        })
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
         if let Some(old) = self.word.document.take() {
             for block in &old.blocks {
                 if let Block::Image(image) = block {
@@ -206,8 +215,18 @@ impl Reader {
                             .text_color(self.color(ACCENT))
                             .cursor_pointer()
                             .child(link.clone())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                if ["https:", "http:", "mailto:"]
+                            .on_click(cx.listener(move |reader, _, _, cx| {
+                                if let Some(target) = uri.strip_prefix("epub:") {
+                                    if let Some(page) = reader
+                                        .word
+                                        .document
+                                        .as_ref()
+                                        .and_then(|d| d.targets.get(target))
+                                        .copied()
+                                    {
+                                        reader.go_to(page, cx);
+                                    }
+                                } else if ["https:", "http:", "mailto:"]
                                     .iter()
                                     .any(|prefix| uri.to_ascii_lowercase().starts_with(prefix))
                                 {

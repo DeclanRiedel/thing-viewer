@@ -36,6 +36,8 @@ impl Block {
 }
 pub struct Document {
     pub blocks: Vec<Block>,
+    pub outline: Option<Vec<crate::text::Heading>>,
+    pub targets: HashMap<String, u32>,
 }
 
 fn entry<R: Read + std::io::Seek>(
@@ -250,7 +252,11 @@ fn import<R: Read + std::io::Seek>(mut zip: zip::ZipArchive<R>) -> Result<Docume
         );
     }
     anyhow::ensure!(!blocks.is_empty(), "Document contains no supported content");
-    Ok(Document { blocks })
+    Ok(Document {
+        blocks,
+        outline: None,
+        targets: HashMap::new(),
+    })
 }
 
 #[cfg(test)]

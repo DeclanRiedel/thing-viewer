@@ -5513,6 +5513,7 @@ dependencies = [
  "gpui",
  "image",
  "pdfium-render",
+ "percent-encoding",
  "quick-xml 0.39.4",
  "rusqlite",
  "serde",

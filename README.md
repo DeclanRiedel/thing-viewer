@@ -3,6 +3,8 @@
 A minimal Rust document reader inspired by [Zathura](https://github.com/pwmt/zathura).
 Open quickly, return to your place, and switch recent documents without leaving
 the keyboard. PDF uses its original pages; DOCX gets a fast, reflowed reading view.
+Also opens PNG, JPEG, WebP, GIF, TIFF, and EPUB. See [supported formats](docs/formats.md)
+for reading features and format limits.
 
 **Status: working native reader.** `nix run` launches the GPUI application with
 PDF text tools, optional continuous scrolling, contents/links, highlights/notes,

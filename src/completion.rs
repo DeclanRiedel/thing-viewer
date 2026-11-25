@@ -190,6 +190,24 @@ mod tests {
     }
 
     #[test]
+    fn every_registered_format_is_offered_in_open_completion() {
+        let f = Fixture::new();
+        for ext in crate::formats::IMAGES
+            .iter()
+            .copied()
+            .chain(["epub", "docx"])
+        {
+            let name = format!("supported.{}", ext.to_ascii_uppercase());
+            std::fs::write(f.0.join(&name), b"").unwrap();
+            assert!(
+                complete_at("open supported.", false, &f.0, None)
+                    .unwrap()
+                    .iter()
+                    .any(|candidate| candidate.label == name)
+            );
+        }
+    }
+    #[test]
     fn command_completion_leaves_open_ready_for_a_path() {
         let f = Fixture::new();
         assert_eq!(

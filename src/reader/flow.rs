@@ -101,7 +101,7 @@ impl Reader {
     }
     pub(super) fn toggle_flow(&mut self, cx: &mut Context<Self>) {
         if self.word.document.is_some() {
-            self.message = "DOCX uses continuous reflow".into();
+            self.message = "Text documents use continuous reflow".into();
             cx.notify();
             return;
         }

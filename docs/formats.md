@@ -21,3 +21,20 @@ EXIF orientation is applied before user rotation. Rendered rasters are capped at
 Animations are limited to 256 frames / 128 MiB decoded and 64 MiB rendered.
 
 TIFF is limited to 1024 pages / 128 MiB decoded across all pages.
+
+## EPUB
+
+`.epub` opens EPUB 2/3 books in the virtualized text reader, in package spine order.
+EPUB 3 navigation and EPUB 2 NCX provide contents; chapter headings are a fallback.
+Paragraphs, headings, lists, basic table text, local raster images, and hyperlinks
+are imported. Internal chapter/fragment links navigate within the book. Search,
+block copy, text zoom, notes, recents, and resume share the DOCX reading controls.
+
+This is a text-first layout: publisher CSS, fonts, scripts, audio/video, SVG artwork,
+and fixed-page layout are not rendered. Unsupported images use their alt text.
+Encrypted/DRM-protected chapters are unsupported. Resources are read only from the
+archive; no ZIP extraction, external file access, or remote image downloads occur.
+
+Limits: 128 MiB file, 256 MiB expanded archive, 2048 spine entries, 64 MiB chapter
+markup, 100,000 blocks, 128 nesting levels, and 32 MiB decoded embedded thumbnails.
+Reading positions use block anchors rather than printed book page numbers.

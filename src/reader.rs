@@ -384,10 +384,7 @@ impl Reader {
                 return;
             }
         };
-        if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("docx"))
-        {
+        if crate::formats::is_reflow(&path) {
             self.open_word(path, cx);
             return;
         }
@@ -629,7 +626,7 @@ impl Reader {
         update(&mut view, self.pages);
         if self.word.document.is_some() {
             if view.rotation != active.view.rotation {
-                self.message = "Rotation applies to PDF pages".into();
+                self.message = "Rotation applies to pages and images".into();
                 cx.notify();
                 return;
             }
@@ -1741,11 +1738,7 @@ impl Reader {
                                         .child(format!(
                                             "{} {}",
                                             session.pages,
-                                            if session
-                                                .path
-                                                .extension()
-                                                .is_some_and(|e| e.eq_ignore_ascii_case("docx"))
-                                            {
+                                            if crate::formats::is_reflow(&session.path) {
                                                 "blocks"
                                             } else {
                                                 "pages"

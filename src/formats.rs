@@ -13,7 +13,7 @@ pub fn is_image(path: &Path) -> bool {
     IMAGES.contains(&extension(path).as_str())
 }
 pub fn is_reflow(path: &Path) -> bool {
-    extension(path) == "docx"
+    matches!(extension(path).as_str(), "docx" | "epub")
 }
 pub fn supported(path: &Path) -> bool {
     extension(path) == "pdf" || is_reflow(path) || is_image(path)
@@ -22,7 +22,10 @@ pub fn label(path: &Path) -> String {
     extension(path).to_ascii_uppercase()
 }
 pub fn description() -> String {
-    format!("PDF, DOCX, {}", IMAGES.join(", ").to_ascii_uppercase())
+    format!(
+        "PDF, DOCX, EPUB, {}",
+        IMAGES.join(", ").to_ascii_uppercase()
+    )
 }
 
 #[cfg(test)]
