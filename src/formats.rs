@@ -1,7 +1,7 @@
 //! One extension registry for opening, completion, and format labels.
 use std::path::Path;
 
-pub const IMAGES: &[&str] = &["png"];
+pub const IMAGES: &[&str] = &["png", "jpg"];
 
 pub fn extension(path: &Path) -> String {
     path.extension()
@@ -23,4 +23,20 @@ pub fn label(path: &Path) -> String {
 }
 pub fn description() -> String {
     format!("PDF, DOCX, {}", IMAGES.join(", ").to_ascii_uppercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn registered_images_are_case_insensitive() {
+        for ext in IMAGES {
+            assert!(supported(Path::new(&format!("image.{ext}"))));
+            assert!(is_image(Path::new(&format!(
+                "image.{}",
+                ext.to_ascii_uppercase()
+            ))));
+        }
+        assert!(!supported(Path::new("file.exe")));
+    }
 }

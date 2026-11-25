@@ -101,6 +101,19 @@ mod tests {
     use super::*;
     use crate::controls::View;
     #[test]
+    fn jpeg_decodes_without_pdfium() -> Result<()> {
+        let source = image::RgbImage::from_pixel(3, 2, image::Rgb([200, 40, 10]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        source.write_to(&mut bytes, image::ImageFormat::Jpeg)?;
+        let doc = decode(std::io::Cursor::new(bytes.into_inner()))?;
+        assert_eq!(doc.frames[0].dimensions(), (3, 2));
+        let pixel = doc.frames[0].get_pixel(0, 0).0;
+        assert!(pixel[0] > 190 && pixel[1] < 50 && pixel[2] < 20);
+        assert_eq!(pixel[3], 255);
+        assert!(decode(std::io::Cursor::new(b"not an image")).is_err());
+        Ok(())
+    }
+    #[test]
     fn png_pixels_rotation_cover_and_limits() -> Result<()> {
         let source = RgbaImage::from_pixel(3, 2, image::Rgba([20, 40, 60, 128]));
         let mut bytes = std::io::Cursor::new(Vec::new());

@@ -4,6 +4,7 @@ PDF and DOCX retain their existing readers.
 
 ## Images
 
+- `.jpg`: JPEG photographs, with EXIF orientation.
 - `.png`: static images, including transparency.
 
 Images support fit/zoom, pan, quarter-turn rotation, color inversion, recent covers,
