@@ -8,6 +8,7 @@ PDF and DOCX retain their existing readers.
 - `.jpg`: JPEG photographs, with EXIF orientation.
 - `.webp`: WebP images, including lossless transparency; animated files play automatically.
 - `.gif`: automatic animation playback with frame timing and compositing.
+- `.tiff`: TIFF scans (long extension), including multipage documents.
 - `.tif`: single and multipage TIFF scans; J/K navigate pages, continuous mode shows page list.
 - `.png`: static images, including transparency.
 
