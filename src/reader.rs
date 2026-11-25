@@ -562,7 +562,10 @@ impl Reader {
                     }
                     let buffer = image::RgbaImage::from_raw(page.width, page.height, page.pixels)
                         .expect("validated raster dimensions");
-                    self.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])));
+                    self.image = Some(Arc::new(RenderImage::new(
+                        page.animation
+                            .unwrap_or_else(|| vec![image::Frame::new(buffer)]),
+                    )));
                     self.active = Some(next);
                     self.trim_recent();
                     if self.flow.enabled {
@@ -2036,7 +2039,11 @@ impl Render for Reader {
                             .w(px(width))
                             .h(px(width * ratio))
                             .flex_shrink_0()
-                            .child(img(image.clone()).size_full())
+                            .child(
+                                img(image.clone())
+                                    .id(("raster-image", image.id.0))
+                                    .size_full(),
+                            )
                             .child(self.page_layer(cx))
                             .on_mouse_down(MouseButton::Left, cx.listener(Self::document_down))
                             .on_mouse_move(cx.listener(Self::document_move))

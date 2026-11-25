@@ -89,7 +89,7 @@
               Icon=application-pdf
               Terminal=false
               Categories=Office;Viewer;
-              MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;image/png;image/jpeg;image/webp;
+              MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;image/png;image/jpeg;image/webp;image/gif;
               Keywords=tv;PDF;DOCX;reader;
               EOF
             '';

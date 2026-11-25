@@ -194,7 +194,13 @@ impl Reader {
             .h(px(height))
             .flex_shrink_0()
             .bg(self.color(0x262b28))
-            .when_some(image, |page, image| page.child(img(image).size_full()))
+            .when_some(image, |page, image| {
+                page.child(
+                    img(image.clone())
+                        .id(("flow-image", image.id.0))
+                        .size_full(),
+                )
+            })
             .child(bounds_layer);
         if self
             .active
