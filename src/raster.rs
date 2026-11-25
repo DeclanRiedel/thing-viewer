@@ -50,8 +50,11 @@ fn decode(file: impl std::io::Read + std::io::Seek) -> Result<Document> {
         if decoder.has_animation() {
             return animation(decoder.into_frames());
         }
+        let orientation = decoder.orientation()?;
+        let mut image = DynamicImage::from_decoder(decoder)?;
+        image.apply_orientation(orientation);
         return Ok(Document {
-            frames: vec![DynamicImage::from_decoder(decoder)?.into_rgba8()],
+            frames: vec![image.into_rgba8()],
             delays: Vec::new(),
         });
     }
@@ -198,10 +201,9 @@ impl Document {
                 _ => source.clone(),
             };
             let width = request.width.clamp(64, 4096) as u32;
-            let height = ((u64::from(width) * u64::from(rotated.height())
+            let height = (u64::from(width) * u64::from(rotated.height())
                 / u64::from(rotated.width()))
-            .max(1))
-            .min(4096) as u32;
+            .clamp(1, 4096) as u32;
             // Bound the whole rendered animation, not only each frame.
             let factor = ((64. * 1024. * 1024.)
                 / (4. * width as f64 * height as f64 * frames.len() as f64))

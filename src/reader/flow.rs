@@ -51,7 +51,9 @@ impl Reader {
         if self.flow.cache.iter().any(|entry| entry.key == key) {
             return;
         }
-        let bytes = image.as_bytes(0).map(|b| b.len()).unwrap_or(0);
+        let bytes = (0..image.frame_count())
+            .map(|i| image.as_bytes(i).map_or(0, |b| b.len()))
+            .sum::<usize>();
         let bytes = bytes
             + text.glyphs.len() * std::mem::size_of::<crate::text::Glyph>()
             + links.len() * std::mem::size_of::<crate::text::Link>();
@@ -87,7 +89,10 @@ impl Reader {
                 .expect("validated raster");
             self.cache_page(
                 key,
-                Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])),
+                Arc::new(RenderImage::new(
+                    page.animation
+                        .unwrap_or_else(|| vec![image::Frame::new(pixels)]),
+                )),
                 page.text,
                 page.links,
             );
