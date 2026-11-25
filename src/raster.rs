@@ -101,6 +101,15 @@ mod tests {
     use super::*;
     use crate::controls::View;
     #[test]
+    fn webp_transparency_roundtrips() -> Result<()> {
+        let source = RgbaImage::from_pixel(3, 2, image::Rgba([20, 40, 60, 128]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        source.write_to(&mut bytes, image::ImageFormat::WebP)?;
+        let doc = decode(std::io::Cursor::new(bytes.into_inner()))?;
+        assert_eq!(doc.frames[0], source);
+        Ok(())
+    }
+    #[test]
     fn jpeg_decodes_without_pdfium() -> Result<()> {
         let source = image::RgbImage::from_pixel(3, 2, image::Rgb([200, 40, 10]));
         let mut bytes = std::io::Cursor::new(Vec::new());

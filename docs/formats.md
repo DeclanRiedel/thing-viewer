@@ -6,6 +6,7 @@ PDF and DOCX retain their existing readers.
 
 - `.jpeg`: JPEG photographs (long extension).
 - `.jpg`: JPEG photographs, with EXIF orientation.
+- `.webp`: WebP images, including lossless transparency; animated files show their first frame.
 - `.png`: static images, including transparency.
 
 Images support fit/zoom, pan, quarter-turn rotation, color inversion, recent covers,
