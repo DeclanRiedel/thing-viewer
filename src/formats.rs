@@ -1,7 +1,7 @@
 //! One extension registry for opening, completion, and format labels.
 use std::path::Path;
 
-pub const IMAGES: &[&str] = &["png", "jpg"];
+pub const IMAGES: &[&str] = &["png", "jpg", "jpeg"];
 
 pub fn extension(path: &Path) -> String {
     path.extension()

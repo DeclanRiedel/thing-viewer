@@ -4,6 +4,7 @@ PDF and DOCX retain their existing readers.
 
 ## Images
 
+- `.jpeg`: JPEG photographs (long extension).
 - `.jpg`: JPEG photographs, with EXIF orientation.
 - `.png`: static images, including transparency.
 
