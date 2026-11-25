@@ -8,6 +8,7 @@ PDF and DOCX retain their existing readers.
 - `.jpg`: JPEG photographs, with EXIF orientation.
 - `.webp`: WebP images, including lossless transparency; animated files play automatically.
 - `.gif`: automatic animation playback with frame timing and compositing.
+- `.tif`: single and multipage TIFF scans; J/K navigate pages, continuous mode shows page list.
 - `.png`: static images, including transparency.
 
 Images support fit/zoom, pan, quarter-turn rotation, color inversion, recent covers,
@@ -17,3 +18,5 @@ Files are limited to 128 MiB, images to 32 megapixels, and dimensions to 32768 p
 EXIF orientation is applied before user rotation. Rendered rasters are capped at 4096 pixels.
 
 Animations are limited to 256 frames / 128 MiB decoded and 64 MiB rendered.
+
+TIFF is limited to 1024 pages / 128 MiB decoded across all pages.

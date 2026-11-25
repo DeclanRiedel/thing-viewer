@@ -2,7 +2,11 @@
 use crate::pdf::{Page, Request};
 use anyhow::{Context, Result};
 use image::{DynamicImage, ImageReader, RgbaImage};
-use std::{fs::File, io::BufReader, path::Path};
+use std::{
+    fs::File,
+    io::{BufReader, Read, Seek},
+    path::Path,
+};
 
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
@@ -51,6 +55,20 @@ fn decode(file: impl std::io::Read + std::io::Seek) -> Result<Document> {
             delays: Vec::new(),
         });
     }
+    if reader.format() == Some(image::ImageFormat::Tiff) {
+        let mut bytes = Vec::new();
+        reader
+            .into_inner()
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() as u64 <= MAX_BYTES, "TIFF exceeds 128 MiB");
+        return tiff_pages(bytes);
+    }
+    static_image(reader)
+}
+fn static_image<R: std::io::BufRead + Seek>(mut reader: ImageReader<R>) -> Result<Document> {
+    use image::ImageDecoder;
+    reader.limits(limits());
     let mut decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
     check_dimensions(width, height)?;
@@ -59,6 +77,60 @@ fn decode(file: impl std::io::Read + std::io::Seek) -> Result<Document> {
     image.apply_orientation(orientation);
     Ok(Document {
         frames: vec![image.into_rgba8()],
+        delays: Vec::new(),
+    })
+}
+fn tiff_pages(mut bytes: Vec<u8>) -> Result<Document> {
+    let mut decoder = tiff::decoder::Decoder::new(std::io::Cursor::new(&bytes))?;
+    let mut offsets = Vec::new();
+    let mut total = 0u64;
+    loop {
+        let (width, height) = decoder.dimensions()?;
+        check_dimensions(width, height)?;
+        total += u64::from(width) * u64::from(height) * 4;
+        anyhow::ensure!(
+            total <= MAX_BYTES && offsets.len() < 1024,
+            "TIFF exceeds 128 MiB decoded or 1024 pages"
+        );
+        offsets.push(
+            decoder
+                .ifd_pointer()
+                .context("Missing TIFF page directory")?
+                .0,
+        );
+        if !decoder.more_images() {
+            break;
+        }
+        decoder.next_image()?;
+    }
+    drop(decoder);
+    let little = bytes.starts_with(b"II");
+    let big_tiff = bytes.get(2..4) == Some(if little { &[43, 0] } else { &[0, 43] });
+    let mut frames = Vec::new();
+    for offset in offsets {
+        // TIFF offsets are absolute. Point the in-memory header at each validated
+        // directory so image's decoder handles all pixel types and orientation.
+        // The source file and remaining directories are never modified.
+        if big_tiff {
+            bytes[8..16].copy_from_slice(&if little {
+                offset.to_le_bytes()
+            } else {
+                offset.to_be_bytes()
+            });
+        } else {
+            let offset = u32::try_from(offset)?;
+            bytes[4..8].copy_from_slice(&if little {
+                offset.to_le_bytes()
+            } else {
+                offset.to_be_bytes()
+            });
+        }
+        let reader =
+            ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Tiff);
+        frames.extend(static_image(reader)?.frames);
+    }
+    Ok(Document {
+        frames,
         delays: Vec::new(),
     })
 }
@@ -177,6 +249,34 @@ impl Document {
 mod tests {
     use super::*;
     use crate::controls::View;
+    #[test]
+    fn tiff_pages_decode_in_order_with_different_sizes_and_depths() -> Result<()> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        {
+            let mut encoder = tiff::encoder::TiffEncoder::new(&mut bytes)?;
+            encoder.write_image::<tiff::encoder::colortype::RGB8>(2, 1, &[255, 0, 0, 0, 255, 0])?;
+            encoder.write_image::<tiff::encoder::colortype::Gray16>(1, 2, &[0, 65535])?;
+        }
+        let doc = decode(std::io::Cursor::new(bytes.into_inner()))?;
+        assert_eq!(doc.pages(), 2);
+        assert_eq!(doc.frames[0].dimensions(), (2, 1));
+        assert_eq!(doc.frames[1].dimensions(), (1, 2));
+        assert_eq!(doc.frames[1].get_pixel(0, 1).0, [255, 255, 255, 255]);
+        let request = Request {
+            generation: 1,
+            path: "scan.tif".into(),
+            view: View {
+                page: 1,
+                ..View::default()
+            },
+            width: 64,
+        };
+        let page = doc.render(&request)?;
+        assert_eq!(page.pages, 2);
+        assert_eq!((page.width, page.height), (64, 128));
+        assert!(page.animation.is_none());
+        Ok(())
+    }
     #[test]
     fn gif_animation_preserves_frames_delays_and_colors() -> Result<()> {
         let mut bytes = Vec::new();

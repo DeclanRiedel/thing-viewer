@@ -5518,6 +5518,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shlex 1.3.0",
+ "tiff",
  "toml 0.8.23",
  "unicode-segmentation",
  "zip",
