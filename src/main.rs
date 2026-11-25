@@ -2,8 +2,10 @@ mod completion;
 mod controls;
 mod docx;
 mod editor;
+mod formats;
 mod input;
 mod pdf;
+mod raster;
 mod reader;
 mod render_queue;
 mod settings;
@@ -25,7 +27,7 @@ fn main() -> ExitCode {
 
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(
-            "ThingViewer (tv) — a minimal document reader\n\nUsage: tv [--no-history] [FILE.pdf|FILE.docx]\n\nNo file resumes the last document. :open selects a PDF or DOCX.\nhjkl pan · H/L viewport pan · J/K next/previous page\nr/R rotate · :darkmode-toggle · :recent · :help · :quit\n\nHistory: $XDG_STATE_HOME/thing-viewer/state.sqlite3 (default ~/.local/state).\n/ or ctrl-f search · n/N matches · drag + y copy · o contents\n:continuous-toggle · :highlight · :note TEXT · :notes\n:set NAME VALUE · :pin · :forget · :clear-history · :relocate OLD NEW"
+            "ThingViewer (tv) — a minimal document reader\n\nUsage: tv [--no-history] [FILE]\n\nNo file resumes the last document. :open selects a supported document.\nhjkl pan · H/L viewport pan · J/K next/previous page\nr/R rotate · :darkmode-toggle · :recent · :help · :quit\n\nHistory: $XDG_STATE_HOME/thing-viewer/state.sqlite3 (default ~/.local/state).\n/ or ctrl-f search · n/N matches · drag + y copy · o contents\n:continuous-toggle · :highlight · :note TEXT · :notes\n:set NAME VALUE · :pin · :forget · :clear-history · :relocate OLD NEW"
         );
         return ExitCode::SUCCESS;
     }

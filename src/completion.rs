@@ -91,10 +91,8 @@ fn complete_at(
             continue;
         };
         let is_dir = metadata.is_dir();
-        let is_pdf = Path::new(name)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf") || ext.eq_ignore_ascii_case("docx"));
-        if !is_dir && !(metadata.is_file() && is_pdf) {
+        let supported = crate::formats::supported(Path::new(name));
+        if !is_dir && !(metadata.is_file() && supported) {
             continue;
         }
         let label = format!("{name}{}", if is_dir { "/" } else { "" });

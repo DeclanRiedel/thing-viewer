@@ -81,6 +81,7 @@ impl Worker {
                 let engine = std::cell::OnceCell::new();
                 let mut document: Option<PdfDocument<'_>> = None;
                 let mut loaded_path = PathBuf::new();
+                let mut images: Option<crate::raster::Document> = None;
                 let mut needs_cover = false;
                 loop {
                     let (lock, changed) = &*shared;
@@ -110,6 +111,9 @@ impl Worker {
                             continue;
                         }
                         let result = (|| -> Result<bool> {
+                            if crate::formats::is_image(&job.path) {
+                                return Ok(true);
+                            }
                             let doc = document.as_ref().context("No PDF loaded")?;
                             anyhow::ensure!(loaded_path == job.path, "Document changed");
                             let page = doc.pages().get(job.page as i32)?;
@@ -156,6 +160,24 @@ impl Worker {
                         continue;
                     }
                     let result = (|| -> Result<Page> {
+                        if crate::formats::is_image(&request.path) {
+                            if images.is_none() || loaded_path != request.path || reload {
+                                let next = crate::raster::read(&request.path)?;
+                                images = Some(next);
+                                document = None;
+                                loaded_path = request.path.clone();
+                                needs_cover = true;
+                            }
+                            let images = images.as_ref().unwrap();
+                            let mut page = images.render(&request)?;
+                            if needs_cover {
+                                page.cover = Some(images.cover());
+                                page.outline = Some(Vec::new());
+                                page.ratios = Some(images.ratios());
+                                needs_cover = false;
+                            }
+                            return Ok(page);
+                        }
                         let engine = engine
                             .get_or_init(bind)
                             .as_ref()
@@ -167,6 +189,7 @@ impl Worker {
                                     format!("Cannot open {}", request.path.display())
                                 })?;
                             document = Some(next);
+                            images = None;
                             loaded_path = request.path.clone();
                             needs_cover = true;
                         }

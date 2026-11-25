@@ -391,11 +391,8 @@ impl Reader {
             self.open_word(path, cx);
             return;
         }
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-        {
-            self.message = "Supported documents: PDF and DOCX".into();
+        if !crate::formats::supported(&path) {
+            self.message = format!("Supported documents: {}", crate::formats::description());
             cx.notify();
             return;
         }
@@ -564,7 +561,7 @@ impl Reader {
                         self.retired_images.push(image);
                     }
                     let buffer = image::RgbaImage::from_raw(page.width, page.height, page.pixels)
-                        .expect("validated PDF raster dimensions");
+                        .expect("validated raster dimensions");
                     self.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])));
                     self.active = Some(next);
                     self.trim_recent();
@@ -617,7 +614,7 @@ impl Reader {
             return;
         }
         let Some(active) = &self.active else {
-            self.message = "Open a PDF first · :open".into();
+            self.message = "Open a document first · :open".into();
             cx.notify();
             return;
         };
@@ -724,7 +721,7 @@ impl Reader {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open PDF or DOCX".into()),
+            prompt: Some(format!("Open {}", crate::formats::description()).into()),
         });
         cx.spawn(async move |weak, cx| match receiver.await {
             Ok(Ok(Some(paths))) => {
@@ -1717,15 +1714,7 @@ impl Reader {
                                                 .items_center()
                                                 .justify_center()
                                                 .text_color(self.color(MUTED))
-                                                .child(
-                                                    if session.path.extension().is_some_and(|e| {
-                                                        e.eq_ignore_ascii_case("docx")
-                                                    }) {
-                                                        "DOCX"
-                                                    } else {
-                                                        "PDF"
-                                                    },
-                                                )
+                                                .child(crate::formats::label(&session.path))
                                         })
                                         .child(Self::bookmark(session.view.page + 1)),
                                 )

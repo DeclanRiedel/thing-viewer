@@ -84,12 +84,12 @@
               Type=Application
               Name=ThingViewer
               GenericName=Document Viewer
-              Comment=Read PDF and DOCX documents
+              Comment=Read PDF, DOCX and PNG files
               Exec=$out/bin/tv %f
               Icon=application-pdf
               Terminal=false
               Categories=Office;Viewer;
-              MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;
+              MimeType=application/pdf;application/vnd.openxmlformats-officedocument.wordprocessingml.document;image/png;
               Keywords=tv;PDF;DOCX;reader;
               EOF
             '';
